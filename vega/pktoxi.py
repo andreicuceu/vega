@@ -65,6 +65,11 @@ class PktoXi:
         # FFTLog objects for transforms of the isotropic linear P(k), built on first use by the
         # relativistic and asymmetry terms; keyed by (ell, n)
         self._isotropic_fftlog_objects = {}
+        # Interpolators of the transformed P(k), keyed by (ell, n, hash of P(k)). The input P_lin
+        # is fixed for a given model component (peak or smooth), so the FFTLog only needs to run
+        # once per component; only the interpolation to the AP-rescaled r grid is repeated.
+        self._isotropic_xi_cache = {}
+        self._isotropic_xi_cache_size = 16
 
     @classmethod
     def init_from_Pk(cls, pk, config, dmu_smooth_xiell=0):
@@ -243,7 +248,8 @@ class PktoXi:
             xi_ell^n(r) = 1 / (2 pi^2) int dk k^(2 + n) P(k) j_ell(kr),
 
         without the i^ell phase factor (mcfit ignores it when n is given), and interpolates it to
-        r_grid (cubic in log r, as in compute).
+        r_grid (cubic in log r, as in compute). The interpolator is cached for each (ell, n, P(k)),
+        so repeated calls with the same P(k) only repeat the interpolation.
 
         Parameters
         ----------
@@ -266,13 +272,25 @@ class PktoXi:
         VegaBoundsError
             If r_grid is outside the range of the FFTLog output.
         """
-        key = (ell, n)
-        if key not in self._isotropic_fftlog_objects:
-            self._isotropic_fftlog_objects[key] = P2xi(
-                self.k_grid, l=ell, n=n, lowring=self._fht_lowring
-            )
-        r_fft, xi_fft = self._isotropic_fftlog_objects[key](pk, extrap=self._extrap)
-        xi_interp = interpolate.interp1d(np.log(r_fft), xi_fft, kind="cubic")
+        # The peak component is recomputed as pk_full - pk_smooth at each call, so the cache is
+        # keyed on the content of P(k) rather than on the array identity
+        pk = np.ascontiguousarray(pk)
+        cache_key = (ell, n, hash(pk.tobytes()))
+        xi_interp = self._isotropic_xi_cache.get(cache_key)
+
+        if xi_interp is None:
+            fftlog_key = (ell, n)
+            if fftlog_key not in self._isotropic_fftlog_objects:
+                self._isotropic_fftlog_objects[fftlog_key] = P2xi(
+                    self.k_grid, l=ell, n=n, lowring=self._fht_lowring
+                )
+            r_fft, xi_fft = self._isotropic_fftlog_objects[fftlog_key](pk, extrap=self._extrap)
+            xi_interp = interpolate.interp1d(np.log(r_fft), xi_fft, kind="cubic")
+
+            # Bound the cache in case P(k) changes between calls (e.g. a direct input P(k))
+            if len(self._isotropic_xi_cache) >= self._isotropic_xi_cache_size:
+                self._isotropic_xi_cache.clear()
+            self._isotropic_xi_cache[cache_key] = xi_interp
 
         mask = r_grid != 0
         xi = np.zeros(len(r_grid))
