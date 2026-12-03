@@ -31,7 +31,18 @@ def damped_template():
 
 @pytest.fixture(scope="module")
 def pktoxi(damped_template):
-    """PktoXi with the default model options on the template k grid."""
+    """PktoXi with the default model options on the template k grid.
+
+    Parameters
+    ----------
+    damped_template : tuple of 1D Array
+        (k [h/Mpc], damped P(k)) from the damped_template fixture
+
+    Returns
+    -------
+    PktoXi
+        Transform object on the template k grid, with a 10-point mu_k grid
+    """
     config = configparser.ConfigParser()
     config.read_dict({"model": {}})
     k_grid, _ = damped_template
@@ -43,16 +54,21 @@ def direct_transform(k_grid, pk, r_grid, ell, n):
 
     Parameters
     ----------
-    k_grid, pk : 1D Array
-        Power spectrum
+    k_grid : 1D Array
+        Wavenumbers of the input power spectrum [h/Mpc]
+    pk : 1D Array
+        Isotropic power spectrum on k_grid [(Mpc/h)^3]
     r_grid : 1D Array
         Separations [Mpc/h]
-    ell, n : int
-        Order of the spherical Bessel function and extra power of k
+    ell : int
+        Order of the spherical Bessel function
+    n : int
+        Extra power of k in the integrand
 
     Returns
     -------
     1D Array
+        Transform on r_grid, same shape as r_grid
     """
     log_k_fine = np.linspace(np.log(1e-4), np.log(6.0), 200000)
     k_fine = np.exp(log_k_fine)
@@ -64,6 +80,19 @@ def direct_transform(k_grid, pk, r_grid, ell, n):
 
 @pytest.mark.parametrize("ell, n", [(1, -1), (3, -1), (0, 0), (2, 0)])
 def test_isotropic_transform_matches_direct_integral(pktoxi, damped_template, ell, n):
+    """The mcfit transform agrees with the direct integral to 0.1% of its maximum.
+
+    Parameters
+    ----------
+    pktoxi : PktoXi
+        Transform object on the template k grid
+    damped_template : tuple of 1D Array
+        (k [h/Mpc], damped P(k))
+    ell : int
+        Order of the spherical Bessel function
+    n : int
+        Extra power of k (-1 for the Doppler kernels, 0 for the asymmetry kernels)
+    """
     k_grid, pk = damped_template
     transformed = pktoxi.transform_isotropic(R_GRID, pk, ell=ell, n=n)
     direct = direct_transform(k_grid, pk, R_GRID, ell, n)
@@ -71,6 +100,15 @@ def test_isotropic_transform_matches_direct_integral(pktoxi, damped_template, el
 
 
 def test_relativistic_term_is_the_doppler_dipole_and_octupole(pktoxi, damped_template):
+    """xi_rel is Arel1 nu_1 L1(mu) + Arel3 nu_3 L3(mu): linear in Arel, zero without it, odd in mu.
+
+    Parameters
+    ----------
+    pktoxi : PktoXi
+        Transform object on the template k grid
+    damped_template : tuple of 1D Array
+        (k [h/Mpc], damped P(k))
+    """
     k_grid, pk = damped_template
     mu_grid = np.linspace(-0.9, 0.9, len(R_GRID))
     nu_1 = direct_transform(k_grid, pk, R_GRID, 1, -1)
@@ -92,7 +130,15 @@ def test_relativistic_term_is_the_doppler_dipole_and_octupole(pktoxi, damped_tem
 
 
 def test_asymmetry_keeps_previous_normalisation(pktoxi, damped_template):
-    """The mcfit asymmetry term agrees with the previous Pk2Mp version, up to its 2-3% error."""
+    """The mcfit asymmetry term agrees with the previous Pk2Mp version, up to its 2-3% error.
+
+    Parameters
+    ----------
+    pktoxi : PktoXi
+        Transform object on the template k grid
+    damped_template : tuple of 1D Array
+        (k [h/Mpc], damped P(k))
+    """
     _, pk = damped_template
     r_grid = np.array([10.0, 20.0, 50.0])
     mu_grid = np.array([0.3, -0.5, 0.8])
@@ -111,6 +157,7 @@ def _write_cross_configs(tmp_path, relativistic):
     Parameters
     ----------
     tmp_path : pathlib.Path
+        Directory in which the configs are written
     relativistic : bool
         Value of the 'relativistic correction' model option
 
@@ -143,6 +190,13 @@ def _write_cross_configs(tmp_path, relativistic):
 
 
 def test_relativistic_term_end_to_end(tmp_path):
+    """The Doppler term enters the full Lya x QSO model linearly and vanishes for Arel = 0.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Directory for the generated configs and outputs
+    """
     vega_without = VegaInterface(str(_write_cross_configs(tmp_path, False)))
     model_without = vega_without.compute_model(vega_without.params)["lyalya_qso"]
 

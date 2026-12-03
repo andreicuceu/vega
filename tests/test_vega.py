@@ -22,12 +22,12 @@ def test_vega_old():
     hdul = fits.open(find_file("data/picca_bench_data.fits"))
     names = ["test_" + str(i) for i in range(8)]
     names.remove("test_3")
-    # test_2 and test_7 use the relativistic correction. The picca reference contains the kernel
-    # of picca's old fitter, int dk k^2 P j_ell (the old FFTLog did not lower the power of k), with
-    # Arel in that normalisation; Vega now uses the Doppler kernel int dk k P j_ell / (2 pi^2),
-    # tested in test_xi_relativistic.py. The rest of the model is checked on the other datasets.
-    names.remove("test_2")
-    names.remove("test_7")
+    # cross_test_2 and cross_test_7 use the relativistic correction. The picca reference contains
+    # the kernel of picca's old fitter, int dk k^2 P j_ell (the old FFTLog did not lower the power
+    # of k), with Arel in that normalisation; Vega now uses the Doppler kernel
+    # int dk k P j_ell / (2 pi^2), tested in test_xi_relativistic.py. The auto-correlations of these
+    # datasets have no relativistic term and are still compared.
+    cross_names_relativistic = ("test_2", "test_7")
 
     vega_auto = VegaInterface("picca_benchmarks/main.ini")
 
@@ -40,9 +40,11 @@ def test_vega_old():
 
     for name in names:
         xi_picca_auto = np.array(hdul[1].data["auto_" + name])
-        xi_picca_cross = np.array(hdul[2].data["cross_" + name])
-
         assert np.allclose(xi_vega_auto[name], xi_picca_auto)
+
+        if name in cross_names_relativistic:
+            continue
+        xi_picca_cross = np.array(hdul[2].data["cross_" + name])
         assert np.allclose(xi_vega_cross[name], xi_picca_cross)
 
     hdul.close()

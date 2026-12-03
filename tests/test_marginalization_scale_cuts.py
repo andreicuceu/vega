@@ -9,7 +9,19 @@ from vega.coordinates import RtRpCoordinates
 
 
 def _cuts(**cuts):
-    """[cuts] section of a cross-correlation with r-max = 200 and the given extra cuts."""
+    """[cuts] section of a cross-correlation with r-max = 200 and the given extra cuts.
+
+    Parameters
+    ----------
+    **cuts : str
+        Additional or overriding cut options, e.g. r-min or rt-min [Mpc/h]
+
+    Returns
+    -------
+    configparser.SectionProxy
+        Cuts with rp-min = -300, rp-max = 300, rt-max = 200 and r-max = 200 [Mpc/h], updated
+        with cuts
+    """
     config = configparser.ConfigParser()
     base_cuts = {"rp-min": "-300", "rp-max": "300", "rt-max": "200", "r-max": "200"}
     config.read_dict({"cuts": {**base_cuts, **cuts}})
@@ -18,7 +30,13 @@ def _cuts(**cuts):
 
 @pytest.fixture(scope="module")
 def cross_grids():
-    """Data and distorted-model grids of a Lyα×QSO cross: |r_par| < 200 and < 300, 4 Mpc/h bins."""
+    """Data and distorted-model grids of a Lyα×QSO cross: |r_par| < 200 and < 300, 4 Mpc/h bins.
+
+    Returns
+    -------
+    tuple of RtRpCoordinates
+        (data grid, distorted-model grid), both with r_perp < 200 Mpc/h
+    """
     data = RtRpCoordinates(-200.0, 200.0, 200.0, 100, 50)
     dist_model = RtRpCoordinates(-300.0, 300.0, 200.0, 150, 50)
     return data, dist_model
@@ -29,7 +47,15 @@ def cross_grids():
     [{"r-min": "30"}, {"r-min": "30", "rt-min": "8"}, {"r-min": "20", "rt-min": "16"}],
 )
 def test_data_and_model_marginalize_the_same_bins(cross_grids, extra_cuts):
-    """The marginalized bins are the same separations on the data and distorted-model grids."""
+    """The marginalized bins are the same separations on the data and distorted-model grids.
+
+    Parameters
+    ----------
+    cross_grids : tuple of RtRpCoordinates
+        (data grid, distorted-model grid)
+    extra_cuts : dict
+        Small-scale cuts added to the base cuts [Mpc/h]
+    """
     data, dist_model = cross_grids
     cuts = _cuts(**extra_cuts)
     marginalization = {"all-rmin": True}
@@ -46,7 +72,13 @@ def test_data_and_model_marginalize_the_same_bins(cross_grids, extra_cuts):
 
 
 def test_restriction_is_a_no_op_for_r_min_alone(cross_grids):
-    """With r-min alone the marginalized bins are exactly those with r <= r-min."""
+    """With r-min alone the marginalized bins are exactly those with r <= r-min.
+
+    Parameters
+    ----------
+    cross_grids : tuple of RtRpCoordinates
+        (data grid, distorted-model grid)
+    """
     data, dist_model = cross_grids
     cuts = _cuts(**{"r-min": "30"})
     for grid in (data, dist_model):
