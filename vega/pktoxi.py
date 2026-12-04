@@ -71,6 +71,18 @@ class PktoXi:
         self._isotropic_xi_cache = {}
         self._isotropic_xi_cache_size = 16
 
+        # Odd multipoles of the Doppler term with a non-separable kernel K(k, mu)
+        # (pk_to_xi_relativistic). The Legendre polynomials on the mu_k grid are stacked so that
+        # the projection of all multipoles is one matrix product.
+        self.ell_max_relativistic = config.getint("relativistic kernel ell max", 9)
+        if self.ell_max_relativistic < 3 or self.ell_max_relativistic % 2 == 0:
+            raise ValueError("'relativistic kernel ell max' must be an odd integer >= 3")
+        self.ell_vals_relativistic = tuple(range(1, self.ell_max_relativistic + 1, 2))
+        muk_flat = np.ravel(self.muk_grid)
+        self._legendre_pk_odd = np.array(
+            [special.legendre(ell)(muk_flat) for ell in self.ell_vals_relativistic]
+        )
+
     @classmethod
     def init_from_Pk(cls, pk, config, dmu_smooth_xiell=0):
         """Construct a PktoXi instance from a PowerSpectrum object.
@@ -395,7 +407,7 @@ class PktoXi:
 
         return full_xi
 
-    def pk_to_xi_relativistic(self, r_grid, mu_grid, pk, params):
+    def pk_to_xi_relativistic(self, r_grid, mu_grid, pk, params, kernel=None):
         """Calculate the cross-correlation contribution from the Doppler (velocity) terms
         (Bonvin et al. 2014; Irsic, Di Dio & Viel 2016).
 
@@ -409,27 +421,63 @@ class PktoXi:
         with Arel1 = -H f X1 and Arel3 = H f X3, for xi(r) = <delta_1(x + r) delta_2(x)> and r_par
         along tracer 1 minus tracer 2 (picca: r_par = chi_forest - chi_QSO).
 
+        With a kernel K(k, mu) (e.g. the velocity dispersion of the quasars or the non-linear BAO
+        damping, PowerSpectrum.compute_doppler_kernel) the odd spectrum is
+        i (1 / k) [-Arel1 L1(mu) + Arel3 L3(mu)] K(k, mu) P_lin(k), which is no longer separable.
+        Its odd multipoles
+
+            Q_ell(k) = (2 ell + 1) int_0^1 dmu_k L_ell(mu_k) [-Arel1 L1 + Arel3 L3] K(k, mu_k)
+
+        (the integrand is even in mu_k) are transformed as in compute_odd, with the phase
+        i^ell i = (-1)^((ell + 1) / 2) and the 1/k kept in the transform (n = -1):
+
+            xi_rel(r, mu) = sum_{ell = 1, 3, ..., ell_max} (-1)^((ell + 1) / 2) L_ell(mu)
+                            1 / (2 pi^2) int dk k Q_ell(k) P_lin(k) j_ell(kr).
+
+        For K = 1, Q_1 = -Arel1, Q_3 = Arel3 and the higher multipoles vanish, which recovers the
+        separable expression above (up to the midpoint-rule error of the mu_k projection).
+
         Parameters
         ----------
         r_grid : 1D Array
-            Grid of r coordinates for the output correlation
+            Grid of r coordinates for the output correlation [Mpc/h]
         mu_grid : 1D Array
             Grid of mu coordinates for the output correlation
         pk : 1D Array
             Isotropic linear power spectrum (the template, without bias, growth or damping)
         params : dict
             Computation parameters (Arel1, Arel3)
+        kernel : ND Array, optional
+            K(k, mu_k) on the (muk, k) grid, by default None (K = 1, separable model)
 
         Returns
         -------
         1D Array
             Output xi relativistic
         """
-        nu_1 = self.transform_isotropic(r_grid, pk, ell=1, n=-1)
-        nu_3 = self.transform_isotropic(r_grid, pk, ell=3, n=-1)
+        if kernel is None:
+            nu_1 = self.transform_isotropic(r_grid, pk, ell=1, n=-1)
+            nu_3 = self.transform_isotropic(r_grid, pk, ell=3, n=-1)
 
-        xi_rel = params["Arel1"] * nu_1 * special.legendre(1)(mu_grid)
-        xi_rel += params["Arel3"] * nu_3 * special.legendre(3)(mu_grid)
+            xi_rel = params["Arel1"] * nu_1 * special.legendre(1)(mu_grid)
+            xi_rel += params["Arel3"] * nu_3 * special.legendre(3)(mu_grid)
+            return xi_rel
+
+        # Angular structure of the Doppler term times the kernel, on the (muk, k) grid
+        doppler_angular = -params["Arel1"] * self._legendre_pk_odd[0][:, None]
+        doppler_angular = doppler_angular + params["Arel3"] * self._legendre_pk_odd[1][:, None]
+        doppler_angular = doppler_angular * kernel
+
+        # Odd multipoles Q_ell(k) of all orders at once, shape (n_ell, n_k)
+        ell_array = np.array(self.ell_vals_relativistic)
+        multipole_k = self._legendre_pk_odd @ doppler_angular
+        multipole_k *= ((2 * ell_array + 1) * self.dmuk)[:, None]
+
+        xi_rel = np.zeros(len(r_grid))
+        for i, ell in enumerate(self.ell_vals_relativistic):
+            xi_ell = self.transform_isotropic(r_grid, multipole_k[i] * pk, ell=ell, n=-1)
+            phase = (-1) ** ((ell + 1) // 2)
+            xi_rel += phase * xi_ell * special.legendre(ell)(mu_grid)
         return xi_rel
 
     def pk_to_xi_asymmetry(self, r_grid, mu_grid, pk, params):

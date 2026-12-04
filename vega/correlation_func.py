@@ -160,7 +160,7 @@ class CorrelationFunction:
             else:
                 print("Unable to check consistency of cosmology used to compute data")
 
-    def compute(self, pk, pk_lin, PktoXi_obj, params):
+    def compute(self, pk, pk_lin, PktoXi_obj, params, doppler_kernel=None):
         """Compute correlation function for input P(k).
 
         Parameters
@@ -173,6 +173,9 @@ class CorrelationFunction:
             An instance of the transform object used to turn Pk into Xi
         params : dict
             Computation parameters
+        doppler_kernel : ND Array, optional
+            Kernel K(k, mu_k) of the Doppler term on the (muk, k) grid
+            (PowerSpectrum.compute_doppler_kernel), by default None (no kernel)
 
         Returns
         -------
@@ -195,7 +198,7 @@ class CorrelationFunction:
 
         # Add relativistic effects
         if self.relativistic_flag:
-            xi += self.compute_xi_relativistic(pk_lin, PktoXi_obj, params)
+            xi += self.compute_xi_relativistic(pk_lin, PktoXi_obj, params, doppler_kernel)
 
         # Add standard asymmetry
         if self.asymmetry_flag:
@@ -610,7 +613,7 @@ class CorrelationFunction:
         xi_rad *= np.exp(-r_shift * ((1 + mu_shift) / lifetime + 1 / decrease))
         return xi_rad
 
-    def compute_xi_relativistic(self, pk, PktoXi_obj, params):
+    def compute_xi_relativistic(self, pk, PktoXi_obj, params, doppler_kernel=None):
         """Calculate the cross-correlation contribution from the Doppler (velocity) terms
         (Bonvin et al. 2014), see PktoXi.pk_to_xi_relativistic.
 
@@ -622,6 +625,8 @@ class CorrelationFunction:
             An instance of the transform object used to turn Pk into Xi
         params : dict
             Computation parameters
+        doppler_kernel : ND Array, optional
+            Kernel K(k, mu_k) on the (muk, k) grid, by default None (separable model)
 
         Returns
         -------
@@ -643,7 +648,9 @@ class CorrelationFunction:
         )
 
         # Compute the correlation function
-        xi_rel = PktoXi_obj.pk_to_xi_relativistic(rescaled_r, rescaled_mu, pk, params)
+        xi_rel = PktoXi_obj.pk_to_xi_relativistic(
+            rescaled_r, rescaled_mu, pk, params, kernel=doppler_kernel
+        )
 
         return xi_rel
 

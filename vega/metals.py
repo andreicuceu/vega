@@ -440,7 +440,15 @@ class Metals:
         """
         pk = self.Pk_metal[corr_hash].compute(pk_lin, pars, fast_metals=fast_metals)
         self.PktoXi[corr_hash].cache_pars = None
-        xi = self.Xi_metal[corr_hash].compute(pk, pk_lin, self.PktoXi[corr_hash], pars)
+
+        # Doppler-term kernels, as for the main correlation, if the term is in the metal model
+        doppler_kernel = None
+        if self.Xi_metal[corr_hash].relativistic_flag:
+            doppler_kernel = self.Pk_metal[corr_hash].compute_doppler_kernel(pars)
+
+        xi = self.Xi_metal[corr_hash].compute(
+            pk, pk_lin, self.PktoXi[corr_hash], pars, doppler_kernel=doppler_kernel
+        )
         # If cross-metal correlation, multiply by 2 to account for symmetry
         if self.is_auto_correlation and corr_hash[0] != corr_hash[1]:
             xi *= 2
