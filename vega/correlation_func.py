@@ -160,7 +160,7 @@ class CorrelationFunction:
             else:
                 print("Unable to check consistency of cosmology used to compute data")
 
-    def compute(self, pk, pk_lin, PktoXi_obj, params):
+    def compute(self, pk, pk_lin, PktoXi_obj, params, doppler_kernel=None):
         """Compute correlation function for input P(k).
 
         Parameters
@@ -173,6 +173,9 @@ class CorrelationFunction:
             An instance of the transform object used to turn Pk into Xi
         params : dict
             Computation parameters
+        doppler_kernel : ND Array, optional
+            Kernel K(k, mu_k) of the Doppler term on the (muk, k) grid
+            (PowerSpectrum.compute_doppler_kernel), by default None (no kernel)
 
         Returns
         -------
@@ -195,7 +198,7 @@ class CorrelationFunction:
 
         # Add relativistic effects
         if self.relativistic_flag:
-            xi += self.compute_xi_relativistic(pk_lin, PktoXi_obj, params)
+            xi += self.compute_xi_relativistic(pk_lin, PktoXi_obj, params, doppler_kernel)
 
         # Add standard asymmetry
         if self.asymmetry_flag:
@@ -610,18 +613,20 @@ class CorrelationFunction:
         xi_rad *= np.exp(-r_shift * ((1 + mu_shift) / lifetime + 1 / decrease))
         return xi_rad
 
-    def compute_xi_relativistic(self, pk, PktoXi_obj, params):
-        """Calculate the cross-correlation contribution from
-        relativistic effects (Bonvin et al. 2014).
+    def compute_xi_relativistic(self, pk, PktoXi_obj, params, doppler_kernel=None):
+        """Calculate the cross-correlation contribution from the Doppler (velocity) terms
+        (Bonvin et al. 2014), see PktoXi.pk_to_xi_relativistic.
 
         Parameters
         ----------
-        pk : ND Array
-            Input power spectrum
+        pk : 1D Array
+            Isotropic linear power spectrum
         PktoXi_obj : vega.PktoXi
             An instance of the transform object used to turn Pk into Xi
         params : dict
             Computation parameters
+        doppler_kernel : ND Array, optional
+            Kernel K(k, mu_k) on the (muk, k) grid, by default None (separable model)
 
         Returns
         -------
@@ -631,13 +636,21 @@ class CorrelationFunction:
         assert "continuous" in [self._tracer1["type"], self._tracer2["type"]]
         assert self._tracer1["type"] != self._tracer2["type"]
 
-        # Get rescaled Xi coordinates
-        delta_rp = params.get(self._delta_rp_name, 0.0)
-        ap, at = self._scale_params.get_ap_at(params, metal_corr=self._metal_corr)
-        rescaled_r, rescaled_mu = self._rescale_coords(self._r, self._mu, ap, at, delta_rp)
+        # Get rescaled Xi coordinates, as in compute_core
+        delta_rp = 0.0
+        if self._delta_rp_name is not None:
+            delta_rp = params.get(self._delta_rp_name, 0.0)
+        ap, at = self._scale_params.get_ap_at(
+            params, corr_name=self._corr_name, metal_corr=self._metal_corr
+        )
+        rescaled_r, rescaled_mu = self._rescale_coords(
+            self._r, self._mu, ap * self._ap_dt, at * self._at_dt, delta_rp
+        )
 
         # Compute the correlation function
-        xi_rel = PktoXi_obj.pk_to_xi_relativistic(rescaled_r, rescaled_mu, pk, params)
+        xi_rel = PktoXi_obj.pk_to_xi_relativistic(
+            rescaled_r, rescaled_mu, pk, params, kernel=doppler_kernel
+        )
 
         return xi_rel
 
@@ -662,10 +675,16 @@ class CorrelationFunction:
         assert "continuous" in [self._tracer1["type"], self._tracer2["type"]]
         assert self._tracer1["type"] != self._tracer2["type"]
 
-        # Get rescaled Xi coordinates
-        delta_rp = params.get(self._delta_rp_name, 0.0)
-        ap, at = self._scale_params.get_ap_at(params, metal_corr=self._metal_corr)
-        rescaled_r, rescaled_mu = self._rescale_coords(self._r, self._mu, ap, at, delta_rp)
+        # Get rescaled Xi coordinates, as in compute_core
+        delta_rp = 0.0
+        if self._delta_rp_name is not None:
+            delta_rp = params.get(self._delta_rp_name, 0.0)
+        ap, at = self._scale_params.get_ap_at(
+            params, corr_name=self._corr_name, metal_corr=self._metal_corr
+        )
+        rescaled_r, rescaled_mu = self._rescale_coords(
+            self._r, self._mu, ap * self._ap_dt, at * self._at_dt, delta_rp
+        )
 
         # Compute the correlation function
         xi_asy = PktoXi_obj.pk_to_xi_asymmetry(rescaled_r, rescaled_mu, pk, params)

@@ -173,7 +173,15 @@ class Model:
 
             # Protect against old caches that have not been cleaned
             self.PktoXi.cache_pars = None
-            xi_model = self.Xi_core.compute(pk_model, pk_input, self.PktoXi, pars)
+
+            # Kernels of the even model applied to the Doppler term (None if none is switched on)
+            doppler_kernel = None
+            if self.Xi_core.relativistic_flag:
+                doppler_kernel = self.Pk_core.compute_doppler_kernel(pars)
+
+            xi_model = self.Xi_core.compute(
+                pk_model, pk_input, self.PktoXi, pars, doppler_kernel=doppler_kernel
+            )
 
         # Templates of the linear terms added to the smooth (or full) component below
         if self.linear_parameters and component != "peak":

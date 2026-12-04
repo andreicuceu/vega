@@ -47,6 +47,17 @@ class PowerSpectrum:
 
         self.skip_nl_model_in_peak = config.getboolean("skip-nl-model-in-peak", False)
 
+        # Kernels of the even model also applied to the odd Doppler (relativistic) term, see
+        # compute_doppler_kernel. Off by default, which keeps the separable nu_1, nu_3 model.
+        self.doppler_velocity_dispersion = config.getboolean(
+            "relativistic velocity dispersion", False
+        )
+        self.doppler_bao_damping = config.getboolean("relativistic bao damping", False)
+        if self.doppler_velocity_dispersion and "velocity dispersion" not in config:
+            raise ValueError(
+                "'relativistic velocity dispersion' needs a 'velocity dispersion' model option"
+            )
+
         if self.rmu_binning:
             self._bin_size_r = config.getfloat("bin_size_r")
             # mu smoothing does not make sense
@@ -186,13 +197,15 @@ class PowerSpectrum:
         # add velocity dispersion
         if "velocity dispersion" in self._config:
             smoothing_type = self._config.get("velocity dispersion")
-            if "gauss" in smoothing_type:
+            # "lorentz_gauss" (both kernels) must be tested first: it also contains "gauss"
+            # and "lorentz", which previously selected the Gaussian kernel alone
+            if smoothing_type == "lorentz_gauss":
+                pk_full *= self.compute_velocity_dispersion_lorentz(params)
+                pk_full *= self.compute_velocity_dispersion_gauss(params)
+            elif "gauss" in smoothing_type:
                 pk_full *= self.compute_velocity_dispersion_gauss(params)
             elif "lorentz" in smoothing_type:
                 pk_full *= self.compute_velocity_dispersion_lorentz(params)
-            elif "lorentz_gauss" in smoothing_type:
-                pk_full *= self.compute_velocity_dispersion_lorentz(params)
-                pk_full *= self.compute_velocity_dispersion_gauss(params)
             else:
                 raise ValueError('"velocity dispersion" must be of type "gauss" or "lorentz".')
 
@@ -203,6 +216,79 @@ class PowerSpectrum:
             )
 
         return pk_full
+
+    def compute_velocity_dispersion(self, params):
+        """Line-of-sight kernel of the discrete tracer selected by 'velocity dispersion'.
+
+        Same kernel as the one applied in compute (which multiplies the factors one by one, so
+        the two can differ by round-off in denormal values), used for the Doppler term.
+
+        Parameters
+        ----------
+        params : dict
+            Computation parameters
+
+        Returns
+        -------
+        ND Array
+            Kernel on the (muk, k) grid
+
+        Raises
+        ------
+        ValueError
+            If the option is not 'lorentz_gauss' or of Gaussian or Lorentzian type.
+        """
+        smoothing_type = self._config.get("velocity dispersion")
+        # "lorentz_gauss" (both kernels) must be tested first: it also contains "gauss"
+        # and "lorentz", which previously selected the Gaussian kernel alone
+        if smoothing_type == "lorentz_gauss":
+            return self.compute_velocity_dispersion_lorentz(
+                params
+            ) * self.compute_velocity_dispersion_gauss(params)
+        if "gauss" in smoothing_type:
+            return self.compute_velocity_dispersion_gauss(params)
+        if "lorentz" in smoothing_type:
+            return self.compute_velocity_dispersion_lorentz(params)
+        raise ValueError('"velocity dispersion" must be of type "gauss" or "lorentz".')
+
+    def compute_doppler_kernel(self, params):
+        """Kernels of the even model that also multiply the odd Doppler (relativistic) term.
+
+        The Doppler term of the cross-correlation is built from the undamped linear template,
+        P_odd(k, mu) = i (H f / k) [X1 L1(mu) + X3 L3(mu)] P_lin(k). Its kernel K(k, mu) is the
+        product of the factors switched on by the model options, each evaluated exactly as in
+        compute for the same component (peak or smooth):
+
+        - 'relativistic velocity dispersion': the line-of-sight kernel of the discrete tracer
+          ('velocity dispersion' option). The observed quasar position, which carries the
+          Doppler term, is smeared by the same redshift errors and small-scale velocities.
+        - 'relativistic bao damping': the anisotropic non-linear damping of the peak component,
+          exp(-(k_par^2 sigmaNL_par^2 + k_trans^2 sigmaNL_per^2) / 2), only for the peak
+          component (params['peak']). IR resummation damps the wiggles of the velocity
+          field as those of the density field.
+
+        Parameters
+        ----------
+        params : dict
+            Computation parameters, including 'peak'
+
+        Returns
+        -------
+        ND Array or None
+            K(k, mu) on the (muk, k) grid, or None if no kernel is switched on, in which case the
+            separable nu_1, nu_3 model is used.
+        """
+        if not (self.doppler_velocity_dispersion or self.doppler_bao_damping):
+            return None
+
+        kernel = np.ones(self.k_par_grid.shape)
+        if self.doppler_velocity_dispersion:
+            kernel = kernel * self.compute_velocity_dispersion(params)
+
+        if self.doppler_bao_damping and params["peak"]:
+            kernel = kernel * self.compute_peak_nl(params)
+
+        return kernel
 
     def compute_kaiser(self, bias1, beta1, bias2, beta2, fast_metals=False):
         """Compute Kaiser model.
