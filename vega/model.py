@@ -159,8 +159,6 @@ class Model:
             if self._model_pk:
                 return self._pktoxi_alternative.compute_pk_ells(pk_model)
 
-            # Protect against old caches that have not been cleaned
-            self._pktoxi_alternative.cache_pars = None
             xi_model = self.Xi_core.compute(
                 pk_model, self.fiducial["pk_full"], self._pktoxi_alternative, pars
             )
@@ -171,8 +169,6 @@ class Model:
             if self._model_pk:
                 return self.PktoXi.compute_pk_ells(pk_model)
 
-            # Protect against old caches that have not been cleaned
-            self.PktoXi.cache_pars = None
             xi_model = self.Xi_core.compute(pk_model, pk_input, self.PktoXi, pars)
 
         # Templates of the linear terms added to the smooth (or full) component below

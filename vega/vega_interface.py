@@ -341,8 +341,6 @@ class VegaInterface:
                 linear_solution = self.marginalization.linear.solve(model_cf)
         except utils.VegaModelError:
             self._linear_log_normalization = 0.0
-            for name in self.corr_items:
-                self.models[name].PktoXi.cache_pars = None
 
             if return_marg_coeff and self._random_marg_coeff is not None:
                 return 1e100, self._random_marg_coeff

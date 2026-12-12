@@ -2,6 +2,17 @@
 History
 =======
 
+1.8.2 (unreleased)
+------------------
+* Removed the deprecated LRU caches and the ``cachetools`` dependency: the class-level
+  cache of ``PktoXi`` with its ``cache_pars`` attribute and the ``compute_xi_ell`` and
+  ``compute_xi`` methods (the cached path was never enabled, since ``cache_pars`` was
+  always ``None``), and the cache of ``utils.compute_gauss_smoothing``. The latter was
+  keyed on the smoothing scales only, not on the (k_par, k_trans) grids, so models with
+  different k grids and equal smoothing scales could receive a smoothing factor evaluated
+  on the wrong grid. Results of configurations whose models share one k grid are
+  bit-identical.
+
 1.8.1 (2026-11-25)
 ------------------
 * Added example config builders for the standard DESI analyses. Each example folder

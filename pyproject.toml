@@ -34,7 +34,6 @@ dependencies = [
     "h5py",
     # Minuit(..., name=[...]) (vega/minimizer.py) requires the iminuit 2.0 interface.
     "iminuit>=2.0.0",
-    "cachetools",
     "matplotlib",
     "mcfit",
     "getdist",

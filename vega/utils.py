@@ -3,15 +3,11 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from cachetools import LRUCache, cached
-from cachetools.keys import hashkey
 from numba import float64, njit
 from scipy.integrate import quad
 from scipy.interpolate import interp1d
 
 import vega
-
-CACHE_SMOOTHING = LRUCache(128)
 
 # alpha_full is the isotropic dilation of the smooth component (smooth-scaling with
 # full-shape-alpha) or of the template-blinded peak and the unblinded smooth component together
@@ -645,10 +641,6 @@ def apply_blinding(params, blinding):
     return params
 
 
-@cached(
-    cache=CACHE_SMOOTHING,
-    key=lambda sigma_par, sigma_trans, k_par_grid, k_trans_grid: hashkey(sigma_par, sigma_trans),
-)
 @njit
 def compute_gauss_smoothing(sigma_par, sigma_trans, k_par_grid, k_trans_grid):
     """Compute a Gaussian smoothing factor.

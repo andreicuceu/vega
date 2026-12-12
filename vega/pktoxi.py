@@ -1,8 +1,6 @@
 from functools import partial
 
 import numpy as np
-from cachetools import LRUCache, cached
-from cachetools.keys import hashkey
 from mcfit import P2xi
 from numpy import fft
 from scipy import interpolate, special
@@ -12,8 +10,6 @@ from vega.utils import VegaBoundsError, bin_averaged_legendre
 
 class PktoXi:
     """Transform a 2D power spectrum to a correlation function"""
-
-    cache = LRUCache(128)
 
     def __init__(self, k_grid, muk_grid, config, dmu_smooth_xiell=0):
         """Initialize the FFTLog and the Legendre polynomials
@@ -58,8 +54,6 @@ class PktoXi:
                 )
             else:
                 self.legendre_xi[ell] = special.legendre(ell)
-
-        self.cache_pars = None
 
     @classmethod
     def init_from_Pk(cls, pk, config, dmu_smooth_xiell=0):
@@ -129,11 +123,6 @@ class PktoXi:
             assert type(single_ell) is int, "You need to pass an integer"
             ell_vals = [single_ell]
 
-        # If we have caching, use the cached functions
-        if self.cache_pars is not None and single_ell < 0:
-            xi_ell_interp = self.compute_xi_ell(pk, ell_vals, *self.cache_pars)
-            return self.compute_xi(xi_ell_interp, r_grid, mu_grid)
-
         # Initialize the Xi_ell array
         xi_ell_arr = np.zeros([len(ell_vals), len(r_grid)])
         for i, ell in enumerate(ell_vals):
@@ -160,71 +149,6 @@ class PktoXi:
 
             # Add the Legendre polynomials
             xi_ell_arr[i, :] = xi_ell * self.legendre_xi[ell](mu_grid)
-
-        # Sum over the multipoles
-        full_xi = np.sum(xi_ell_arr, axis=0)
-        return full_xi
-
-    @cached(cache=cache, key=lambda self, pk, ell_vals, *cache_pars: hashkey(ell_vals, *cache_pars))
-    def compute_xi_ell(self, pk, ell_vals, *cache_pars):
-        """Compute and cache interpolated Xi multipoles from a 2D power spectrum.
-
-        Parameters
-        ----------
-        pk : ND Array
-            2D power spectrum over the (muk, k) grid
-        ell_vals : tuple
-            Multipole values to compute
-        *cache_pars : additional parameters used as cache key
-
-        Returns
-        -------
-        dict
-            Dictionary mapping each ell to a scipy interpolation object for Xi_ell(log r)
-        """
-        xi_ell_interp = {}
-        for ell in ell_vals:
-            # Compute the Pk_ell multipole
-            pk_ell = np.sum(self.dmuk * self.legendre_pk[ell] * pk, axis=0) * (2 * ell + 1)
-
-            # Compute the FFTLog to transform Pk_ell to Xi_ell
-            r_fft, xi_fft = self.fftlog_objects[ell](pk_ell)
-
-            # Interpolate to r grid
-            xi_ell_interp[ell] = interpolate.interp1d(np.log(r_fft), xi_fft, kind="cubic")
-
-        return xi_ell_interp
-
-    def compute_xi(self, xi_ell_interp, r_grid, mu_grid):
-        """Evaluate the full correlation function from cached multipole interpolations.
-
-        Parameters
-        ----------
-        xi_ell_interp : dict
-            Dictionary mapping each ell to a Xi_ell(log r) interpolation (from compute_xi_ell)
-        r_grid : 1D Array
-            Grid of r coordinates for the output correlation
-        mu_grid : 1D Array
-            Grid of mu coordinates for the output correlation
-
-        Returns
-        -------
-        1D Array
-            Output correlation function
-        """
-        # Initialize the Xi_ell array
-        xi_ell_arr = np.zeros([len(self.ell_vals), len(r_grid)])
-        for ell in self.ell_vals:
-            # Check for nans and get the model correlation
-            mask = r_grid != 0
-            xi_ell = np.zeros(len(r_grid))
-            try:
-                xi_ell[mask] = xi_ell_interp[ell](np.log(r_grid[mask]))
-            except ValueError as error:
-                raise VegaBoundsError from error
-
-            # Add the Legendre polynomials
-            xi_ell_arr[ell // 2, :] = xi_ell * self.legendre_xi[ell](mu_grid)
 
         # Sum over the multipoles
         full_xi = np.sum(xi_ell_arr, axis=0)

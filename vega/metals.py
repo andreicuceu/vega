@@ -59,8 +59,6 @@ class Metals:
     3. The growth rate is replaced by its fiducial value in all metal terms.
     """
 
-    # cache_pk = LRUCache(128)
-    # cache_xi = LRUCache(128)
     growth_rate = None
     fast_metals = False
 
@@ -439,7 +437,6 @@ class Metals:
             Metal correlation function, optionally distorted
         """
         pk = self.Pk_metal[corr_hash].compute(pk_lin, pars, fast_metals=fast_metals)
-        self.PktoXi[corr_hash].cache_pars = None
         xi = self.Xi_metal[corr_hash].compute(pk, pk_lin, self.PktoXi[corr_hash], pars)
         # If cross-metal correlation, multiply by 2 to account for symmetry
         if self.is_auto_correlation and corr_hash[0] != corr_hash[1]:
