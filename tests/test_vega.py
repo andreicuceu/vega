@@ -1,3 +1,4 @@
+import dataclasses
 from math import isclose
 
 import numpy as np
@@ -25,11 +26,13 @@ def test_vega_old():
 
     vega_auto = VegaInterface("picca_benchmarks/main.ini")
 
-    vega_auto.fiducial["Omega_de"] = None
+    # Einstein-de Sitter growth, as in picca
+    vega_auto.set_linear_cosmology(dataclasses.replace(vega_auto.linear_cosmology, Omega_de=None))
     xi_vega_auto = vega_auto.compute_model(run_init=True)
 
     vega_cross = VegaInterface("picca_benchmarks/main_cross.ini")
-    vega_cross.fiducial["Omega_de"] = None
+    # Einstein-de Sitter growth, as in picca
+    vega_cross.set_linear_cosmology(dataclasses.replace(vega_cross.linear_cosmology, Omega_de=None))
     xi_vega_cross = vega_cross.compute_model(run_init=True)
 
     for name in names:

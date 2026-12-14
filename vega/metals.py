@@ -7,6 +7,7 @@ from scipy.sparse import csr_matrix, kron
 
 from . import coordinates, pktoxi, power_spectrum, redshift_weights, utils
 from . import correlation_func as corr_func
+from .linear_cosmology import get_linear_cosmology
 
 
 class Metals:
@@ -128,9 +129,10 @@ class Metals:
         self.cache_xi_metal_metal = {}
         self.cache_xi_metal_cross_main = {}
 
-        # Read the growth rate and sigma_smooth from the fiducial config
-        if "growth_rate" in fiducial:
-            self.growth_rate = fiducial["growth_rate"]
+        # Fiducial linear cosmology: the fiducial growth rate of the fast-metal terms, and the
+        # background of the growth factor in the new-metal matrices
+        linear_cosmology = get_linear_cosmology(fiducial)
+        self.growth_rate = linear_cosmology.growth_rate
 
         self.save_components = fiducial.get("save-components", False)
 
@@ -225,8 +227,8 @@ class Metals:
                     "z_eff, but it is not set. Set 'zeff' in [data sets] of the main config."
                 )
             self.metal_z_ref = corr_item.z_eff
-            self._Omega_m = fiducial.get("Omega_m")
-            self._Omega_de = fiducial.get("Omega_de")
+            self._Omega_m = linear_cosmology.Omega_m
+            self._Omega_de = linear_cosmology.Omega_de
 
             if corr_item.has_metals:
                 # The matrices are built below, so the exponents must be resolved first
@@ -327,6 +329,48 @@ class Metals:
                     metal_corr=True,
                     cosmo=self.cosmo,
                 )
+
+    def set_linear_cosmology(self, linear_cosmology):
+        """Rebuild the metal quantities derived from the fiducial linear cosmology.
+
+        Sets the fiducial growth rate substituted in the fast-metal terms
+        (``growth_rate``), propagates the cosmology to the metal power spectra and
+        correlation functions (Arinyo P_lin(z_eff), growth scaling, data-template
+        correction), and empties the fast-metal caches, so that the frozen metal x metal
+        shapes and the main x metal correlations are recomputed at the next evaluation with
+        the new P(k). Called by ``Model.set_linear_cosmology``; at initialization the same
+        quantities are built by the constructors.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            The fiducial linear cosmology.
+
+        Raises
+        ------
+        ValueError
+            With new metals, if Omega_m or Omega_de differ from those of the metal matrices,
+            whose growth factor D(z) / D(z0) is built at initialization and not rebuilt here.
+        """
+        if self.new_metals and self._corr_item.has_metals:
+            background_changed = (linear_cosmology.Omega_m != self._Omega_m) or (
+                linear_cosmology.Omega_de != self._Omega_de
+            )
+            if background_changed:
+                raise ValueError(
+                    "The new-metal matrices were built with Omega_m = "
+                    f"{self._Omega_m}, Omega_de = {self._Omega_de}; rebuilding them for a "
+                    "different background is not supported. Recreate the models instead."
+                )
+
+        self.growth_rate = linear_cosmology.growth_rate
+        for corr_hash in self.Pk_metal:
+            self.Pk_metal[corr_hash].set_linear_cosmology(linear_cosmology)
+            self.Xi_metal[corr_hash].set_linear_cosmology(linear_cosmology)
+
+        # Frozen fast-metal shapes and per-evaluation cache
+        self.cache_xi_metal_metal = {}
+        self.cache_xi_metal_cross_main = {}
 
     def compute_xi_metal_metal(self, pk_lin, pars, corr_hash):
         """Compute M_1 x M_2 metal cross-correlations with caching.

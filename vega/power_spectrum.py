@@ -4,6 +4,7 @@ import numpy as np
 from numba import float64, njit
 
 from . import utils
+from .linear_cosmology import get_linear_cosmology
 
 
 class PowerSpectrum:
@@ -41,7 +42,9 @@ class PowerSpectrum:
         self.tracer2_type = copy.deepcopy(tracer2["type"])
 
         self._name = dataset_name
-        self.k_grid = fiducial["k"]
+        linear_cosmology = get_linear_cosmology(fiducial)
+        self._z_eff = fiducial["z_eff"]
+        self.k_grid = linear_cosmology.k
         self.rmu_binning = rmu_binning
         self.use_Gk = self._config.getboolean("model binning", True)
 
@@ -78,9 +81,7 @@ class PowerSpectrum:
 
         # Initialize some stuff we need
         self.pk_Gk = None
-        self._pk_fid = (
-            fiducial["pk_full"] * ((1 + fiducial["z_fiducial"]) / (1.0 + fiducial["z_eff"])) ** 2
-        )
+        self._pk_fid = None
 
         # Initialize the mu_k grid
         num_bins_muk = self._config.getint("num_bins_muk", 1000)
@@ -93,6 +94,37 @@ class PowerSpectrum:
         self._peak_nl_pars = None
         self._L0_hcd_cache = None
         self._F_hcd_cache = None
+
+        # Quantities derived from the fiducial linear cosmology
+        self.set_linear_cosmology(linear_cosmology)
+
+    def set_linear_cosmology(self, linear_cosmology):
+        """Rebuild the quantities derived from the fiducial linear cosmology.
+
+        Sets the linear power spectrum at z_eff used by the Arinyo et al. (2015) non-linear
+        model, P_lin(k, z_fid) ((1 + z_fid) / (1 + z_eff))^2 (Einstein-de Sitter
+        rescaling, kept for the Arinyo model), and resets the cache of the Arinyo D_NL,
+        which depends on it. Called at initialization and by
+        ``VegaInterface.set_linear_cosmology``.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            The fiducial linear cosmology. Its k grid must be the one of this object.
+
+        Raises
+        ------
+        ValueError
+            If the k grid differs from the one this object was built with.
+        """
+        if not np.array_equal(linear_cosmology.k, self.k_grid):
+            raise ValueError(
+                "The k grid of the linear cosmology differs from the one of the power "
+                "spectrum. Recreate the models (compute_model(run_init=True)) instead."
+            )
+
+        self._pk_fid = linear_cosmology.pk_linear_eds_rescaled(self._z_eff)
+        self._arinyo_pars = None
 
     def compute(self, pk_lin, params, fast_metals=False):
         """Computes a power spectrum for the tracers using the input

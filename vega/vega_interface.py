@@ -2,6 +2,7 @@
 
 import configparser
 import copy
+import dataclasses
 import os.path
 from importlib.metadata import PackageNotFoundError, version
 
@@ -12,6 +13,11 @@ from scipy.sparse import block_array, eye_array
 
 from vega.analysis import Analysis
 from vega.analytic_marginalization import LINEAR_PARAMETERS_KEY, AnalyticMarginalization
+from vega.linear_cosmology import (
+    FIDUCIAL_DICT_KEYS,
+    LinearCosmology,
+    get_linear_cosmology,
+)
 from vega.minimizer import Minimizer
 from vega.model import Model
 from vega.output import Output
@@ -57,8 +63,10 @@ class VegaInterface:
         self.main_config.optionxform = lambda option: option
         self.main_config.read(utils.find_file(main_path))
 
-        # Read the fiducial pk file
-        self.fiducial = self._read_fiducial(self.main_config["fiducial"])
+        # Read the inputs of the fiducial linear cosmology (installed below, once the
+        # parameters are known, by set_linear_cosmology)
+        self.fiducial = {}
+        linear_cosmology = self.read_linear_cosmology(self.main_config["fiducial"])
 
         # Read the effective redshift and the data config paths
         self.fiducial["z_eff"] = self.main_config["data sets"].getfloat("zeff")
@@ -101,16 +109,25 @@ class VegaInterface:
         use_template_growth_rate = self.main_config["control"].getboolean(
             "use_template_growth_rate", True
         )
-        if use_template_growth_rate and "growth_rate" in self.fiducial:
+        if use_template_growth_rate and linear_cosmology.growth_rate is not None:
             assert "growth_rate" not in self.sample_params["limits"], (
                 "use_template_growth_rate is True, but growth_rate is in the sample params. "
                 "Remove growth_rate from [sample] or set use_template_growth_rate = False."
             )
-            self.params["growth_rate"] = self.fiducial["growth_rate"]
-        elif "growth_rate" not in self.fiducial:
+            self.params["growth_rate"] = linear_cosmology.growth_rate
+        elif linear_cosmology.growth_rate is None:
+            # Without a fiducial f (template or [fiducial] growth-rate), the [parameters]
+            # value is used as the fiducial f (e.g. in the fast-metal terms)
             print("WARNING: No growth rate specified in the template file. Using input value.")
             if "growth_rate" in self.params:
-                self.fiducial["growth_rate"] = self.params["growth_rate"]
+                linear_cosmology = dataclasses.replace(
+                    linear_cosmology, growth_rate=self.params["growth_rate"]
+                )
+
+        # Install the fiducial linear cosmology. The models built below take all their
+        # cosmology-dependent quantities from it.
+        self.models = {}
+        self.set_linear_cosmology(linear_cosmology)
 
         if "par_sigma_smooth" in self.params:
             self.fiducial["par_sigma_smooth"] = self.params["par_sigma_smooth"]
@@ -849,45 +866,145 @@ class VegaInterface:
         return self.minimizer
 
     @staticmethod
-    def _read_fiducial(fiducial_config):
-        """Read the fiducial pk file and get the configs.
+    def read_linear_cosmology(fiducial_config):
+        """Read the inputs of the fiducial linear cosmology from the [fiducial] section.
+
+        The FITS template (``filename``) provides the columns ``K`` [h/Mpc], ``PK`` and the
+        no-wiggle column selected with ``no-wiggle-column`` (default ``PKSB``) [(Mpc/h)^3],
+        and the header keywords ``ZREF``, ``OM``, ``OL``, ``DM`` and ``DH`` [Mpc/h]. The
+        optional keywords ``F_ZREF`` (growth rate at ZREF), ``SIGMA8_ZREF`` and ``RDRAG``
+        [Mpc] (converted to Mpc/h with h = ``H0`` / 100) are read when present; templates
+        without them remain valid, and the models that need them check that they are set.
+        The options ``growth-rate``, ``sigma8`` and ``rd-mpc-h`` of [fiducial] override
+        (or supply) these three values.
 
         Parameters
         ----------
-        fiducial_config : ConfigParser
-            fiducial section from the main config file
+        fiducial_config : configparser.SectionProxy
+            [fiducial] section of the main config.
 
         Returns
         -------
-        dict
-            dictionary with the fiducial data and config
+        LinearCosmology
+            The fiducial linear cosmology; install it with :meth:`set_linear_cosmology`.
+
+        Raises
+        ------
+        ValueError
+            If the selected no-wiggle column is not in the template, or if ``RDRAG`` is
+            present without ``H0``.
         """
         # First check the path and replace with the right model if necessary
         path = fiducial_config.get("filename")
         path = utils.find_file(os.path.expandvars(path))
-        # if not os.path.isfile(path):
-        # path = resource_filename('vega', 'models') + '/{}'.format(path)
         print("INFO: reading input Pk {}".format(path))
 
-        fiducial = {}
+        no_wiggle_column = fiducial_config.get("no-wiggle-column", "PKSB")
 
-        # Open the fits file and get what we need
-        hdul = fits.open(path)
-        fiducial["z_fiducial"] = hdul[1].header["ZREF"]
-        fiducial["Omega_m"] = hdul[1].header["OM"]
-        fiducial["Omega_de"] = hdul[1].header["OL"]
-        fiducial["k"] = hdul[1].data["K"]
-        fiducial["pk_full"] = hdul[1].data["PK"]
-        fiducial["pk_smooth"] = hdul[1].data["PKSB"]
-        fiducial["DM"] = hdul[1].header["DM"]
-        fiducial["DH"] = hdul[1].header["DH"]
+        with fits.open(path) as hdul:
+            header = hdul[1].header
+            columns = hdul[1].columns.names
+            if no_wiggle_column not in columns:
+                raise ValueError(
+                    f"no-wiggle-column = {no_wiggle_column} in [fiducial], but the template "
+                    f"{path} has the columns {columns}."
+                )
 
-        if "F_ZREF" in hdul[1].header:
-            fiducial["growth_rate"] = hdul[1].header["F_ZREF"]
+            k = hdul[1].data["K"]
+            pk_linear = hdul[1].data["PK"]
+            pk_no_wiggle = hdul[1].data[no_wiggle_column]
 
-        hdul.close()
+            # Optional keywords, needed only by the one-loop EFT backend
+            growth_rate = header.get("F_ZREF")
+            sigma8 = header.get("SIGMA8_ZREF")
+            rd_mpc_h = None
+            if "RDRAG" in header:
+                if "H0" not in header:
+                    raise ValueError(
+                        f"The template {path} has RDRAG but no H0 to convert it to Mpc/h. "
+                        "Give rd-mpc-h in [fiducial]."
+                    )
+                rd_mpc_h = header["RDRAG"] * header["H0"] / 100
 
-        return fiducial
+            z_fid = header["ZREF"]
+            Omega_m = header["OM"]
+            Omega_de = header["OL"]
+            DM = header["DM"]
+            DH = header["DH"]
+
+        # Overrides of the optional quantities from [fiducial]
+        growth_rate = fiducial_config.getfloat("growth-rate", growth_rate)
+        sigma8 = fiducial_config.getfloat("sigma8", sigma8)
+        rd_mpc_h = fiducial_config.getfloat("rd-mpc-h", rd_mpc_h)
+
+        return LinearCosmology(
+            k=k,
+            pk_linear=pk_linear,
+            pk_no_wiggle=pk_no_wiggle,
+            z_fid=z_fid,
+            Omega_m=Omega_m,
+            Omega_de=Omega_de,
+            DM=DM,
+            DH=DH,
+            growth_rate=growth_rate,
+            sigma8=sigma8,
+            rd_mpc_h=rd_mpc_h,
+        )
+
+    @property
+    def linear_cosmology(self):
+        """LinearCosmology: the installed fiducial linear cosmology (read only)."""
+        return get_linear_cosmology(self.fiducial)
+
+    def set_linear_cosmology(self, linear_cosmology):
+        """Install the fiducial linear cosmology and rebuild everything derived from it.
+
+        This is the single entry point for the linear cosmology of a run. It is called once
+        at initialization with the cosmology read from [fiducial]; it must be called again
+        (with a new :class:`vega.linear_cosmology.LinearCosmology`, e.g. from
+        ``dataclasses.replace``) whenever the cosmology changes, e.g. for direct sampling of
+        cosmological parameters. Editing the ``fiducial`` dictionary directly is refused by
+        the models.
+
+        It sets:
+
+        - the ``fiducial`` dictionary entries ``k``, ``pk_full``, ``pk_smooth``,
+          ``z_fiducial``, ``Omega_m``, ``Omega_de``, ``DM``, ``DH``, ``growth_rate``,
+          ``sigma8``, ``rd_mpc_h`` (absent if None) and ``linear_cosmology`` (the object),
+          and ``linear_power_z_eff``, the
+          :class:`vega.linear_cosmology.LinearPowerAtRedshift` at z_eff (P_lin, P_nw, f,
+          sigma8, r_d rescaled with Vega's growth function), the input of models computed
+          at z_eff;
+        - in every existing model (``Model.set_linear_cosmology``), for the core and the
+          metal correlations: the Einstein-de Sitter-rescaled P_lin(z_eff) of the Arinyo
+          model (``PowerSpectrum._pk_fid``, with its cache of D_NL reset), the per-bin
+          growth D^2(z) / D^2(z_norm) (``CorrelationFunction.xi_growth``), the data-template
+          AP correction (``_ap_dt``, ``_at_dt``), the fiducial growth rate of the metal terms
+          (``Metals.growth_rate``) and the frozen fast-metal shapes (caches emptied, so they
+          are recomputed at the next evaluation).
+
+        Models created later (``compute_model(run_init=True)``) take these quantities from
+        the installed cosmology. Not rebuilt: the k grid of existing models (a different
+        grid raises an error; recreate the models with ``compute_model(run_init=True)``)
+        and the new-metal matrices, whose growth factor uses Omega_m and Omega_de (a
+        different background raises an error in ``Metals.set_linear_cosmology``).
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            The fiducial linear cosmology.
+        """
+        # Mirror the inputs in the fiducial dictionary, removing stale entries first
+        for key in FIDUCIAL_DICT_KEYS:
+            self.fiducial.pop(key, None)
+        self.fiducial.update(linear_cosmology.fiducial_entries())
+
+        # Linear-theory quantities at the effective redshift (for models computed at z_eff)
+        self.fiducial["linear_power_z_eff"] = linear_cosmology.at_redshift(self.fiducial["z_eff"])
+
+        # Rebuild the derived state of the existing models
+        for model in self.models.values():
+            model.set_linear_cosmology(linear_cosmology)
 
     @staticmethod
     def _read_parameters(corr_items, parameters_config):

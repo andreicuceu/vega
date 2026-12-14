@@ -12,6 +12,20 @@ History
   different k grids and equal smoothing scales could receive a smoothing factor evaluated
   on the wrong grid. Results of configurations whose models share one k grid are
   bit-identical.
+* Added ``vega.linear_cosmology.LinearCosmology``, the explicit inputs of everything Vega
+  derives from the fiducial cosmology (P_lin, P_nw, z_fid, Omega_m, Omega_de, D_M, D_H, and
+  the optional fiducial f, sigma8 and r_d), with ``at_redshift(z)`` returning P_lin, P_nw,
+  sigma8 rescaled with Vega's growth function and the consistent f(z) = dlnD/dlna.
+  ``VegaInterface.set_linear_cosmology`` installs it and rebuilds the derived state of the
+  models (Arinyo P_lin(z_eff), growth scaling, data-template AP correction, fiducial f and
+  frozen shapes of the fast metals); it is called once at initialization. The template
+  loader reads ``RDRAG`` (converted to Mpc/h), ``F_ZREF`` and ``SIGMA8_ZREF`` when present,
+  and ``[fiducial]`` gains the options ``no-wiggle-column`` (default ``PKSB``),
+  ``growth-rate``, ``sigma8`` and ``rd-mpc-h``. ``CorrelationFunction`` can normalize the
+  per-bin growth scaling at a chosen redshift (``growth_normalization_redshift``,
+  ``set_growth_normalization``; default z_fid). Existing results are bit-identical. Editing
+  the mirrored entries of ``VegaInterface.fiducial`` (e.g. ``fiducial["Omega_de"]``) is now
+  refused; use ``set_linear_cosmology``.
 
 1.8.1 (2026-11-25)
 ------------------
