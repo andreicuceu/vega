@@ -107,12 +107,15 @@ def eft_parameters():
     Returns
     -------
     dict
-        Linear parameters, dilations, and EFT coefficients of LYA and QSO (``cx``
-        included); ``growth_rate`` and ``sigma8_ratio`` are set by Vega.
+        Linear parameters, scale parameters, and EFT coefficients of LYA and QSO (``cx``
+        included); ``growth_rate`` and ``sigma8_ratio`` are set by Vega. ``bGamma3_LYA``
+        is absent: it is fixed to zero by default (``eft-lya-bgamma3 = False``), and the
+        forest selection cubic biases are not used by the QSO.
     """
     parameters = dict(BASE_PARAMETERS)
     for key, value in FOREST_EFT_COEFFICIENTS.items():
-        parameters[f"{key}_LYA"] = value
+        if key != "bGamma3":
+            parameters[f"{key}_LYA"] = value
         parameters[f"{key}_QSO"] = QUASAR_COEFFICIENT_SCALING * value
     return parameters
 
@@ -262,7 +265,7 @@ def write_eft_configs(
     directory,
     data_paths,
     correlations=("lyaxlya", "lyaxqso"),
-    dilations="separate",
+    scaling="separate",
     model_options=None,
     correlation_sections=None,
     main_sections=None,
@@ -279,11 +282,12 @@ def write_eft_configs(
         Output of :func:`write_synthetic_correlations`.
     correlations : tuple of str, optional
         Correlations of the run. Default is both.
-    dilations : {'separate', 'single', 'bao'}, optional
-        ``separate``: phi_alpha with smooth scaling (phi, alpha for the peak, phi_smooth,
-        alpha_smooth for the smooth component); ``single``: full-shape with
-        full-shape-alpha (phi_full, alpha_full for both); ``bao``: phi_alpha with the
-        dilations on the peak only. Default is 'separate'.
+    scaling : {'separate', 'full', 'bao'}, optional
+        ``separate``: phi_alpha with smooth scaling, separate peak/smooth scale parameters
+        (phi, alpha for the peak, phi_smooth, alpha_smooth for the smooth component);
+        ``full``: full scaling, full-shape with full-shape-alpha (phi_full, alpha_full for
+        both); ``bao``: phi_alpha with the scale parameters on the peak only. Default is
+        'separate'.
     model_options : dict, optional
         Options added to (or replacing) the ``[model]`` section of every correlation.
     correlation_sections : dict, optional
@@ -341,9 +345,9 @@ def write_eft_configs(
 
     cosmo_fit_type = {
         "separate": {"cosmo fit func": "phi_alpha", "smooth-scaling": True},
-        "single": {"cosmo fit func": "phi_alpha", "full-shape": True, "full-shape-alpha": True},
+        "full": {"cosmo fit func": "phi_alpha", "full-shape": True, "full-shape-alpha": True},
         "bao": {"cosmo fit func": "phi_alpha"},
-    }[dilations]
+    }[scaling]
 
     main = {
         "data sets": {"zeff": Z_EFF, "ini files": " ".join(ini_files)},
