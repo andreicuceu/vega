@@ -26,6 +26,24 @@ History
   ``set_growth_normalization``; default z_fid). Existing results are bit-identical. Editing
   the mirrored entries of ``VegaInterface.fiducial`` (e.g. ``fiducial["Omega_de"]``) is now
   refused; use ``set_linear_cosmology``.
+* One-loop EFT model in ``Model`` and ``VegaInterface`` (experimental, development of the
+  EFT full-shape analysis): a correlation with ``power-spectrum = eft1loop`` uses
+  ``EFTPowerSpectrum`` (eftkernels) on Gauss-Legendre mu nodes, the stacked transform, the
+  growth scaling normalized at z_eff and a distortion of the whole stack with one sparse x
+  dense product (``Model.compute_eft_xi_stack``, ``Model.distort_stack``). The EFT
+  linear cosmology at z_eff is rebuilt by ``set_linear_cosmology``. With
+  ``full-shape = True`` and ``full-shape-alpha = True`` the full spectrum is transformed
+  once; otherwise the wiggle and smooth components are transformed with the peak and smooth
+  dilations and combined as bao_amp xi_wiggle + xi_smooth (no sigmaNL damping: the IR
+  resummation is in eftkernels). Not supported yet: metals, multipole data, (r, mu)
+  binning, ``model_pk``, a direct P(k). New parameter ``sigma8_ratio`` (default 1) and
+  default limits and LaTeX names of the EFT coefficients. The EFT model requires the
+  fiducial f and r_d of the template (``F_ZREF``, ``RDRAG``) or of ``[fiducial]``.
+  ``LinearCosmology.at_redshift(z).growth_rate`` is now the fiducial f anchored to the
+  template, F_ZREF f_V(z) / f_V(z_fid) (``template_growth_rate_at``), equal to ``F_ZREF``
+  at z_fid; with ``use_template_growth_rate`` and EFT correlations, ``growth_rate`` is this
+  f at z_eff. New template ``Planck18/Planck18_z_2.33_eftkernels.fits`` (eftkernels, k from
+  1e-5 to 1152.5 h/Mpc, columns PK, PKSB, PKNW, PKSBR).
 
 1.8.1 (2026-11-25)
 ------------------
