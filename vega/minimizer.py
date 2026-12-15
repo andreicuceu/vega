@@ -4,38 +4,45 @@ from sys import stdout
 
 import iminuit
 
-# Default maximum number of MIGRAD + HESSE restarts (option migrad-max-restarts of [control]).
-# A restart costs one HESSE call when the first minimum is already valid, and is repeated
-# only while the minimum is invalid or the EDM of the HESSE covariance is above the goal.
+# Default maximum number of MIGRAD + HESSE restarts (option migrad-max-restarts of [control])
+# in runs with one-loop EFT correlations. A restart costs one HESSE call when the first
+# minimum is already valid, and is repeated only while the minimum is invalid or the EDM of
+# the HESSE covariance is above the goal. Runs without EFT correlations keep the single
+# MIGRAD run of earlier versions (0) unless the option is set, so that their results and
+# errors are unchanged.
 DEFAULT_MAX_RESTARTS = 2
 
 # Maximum number of function calls of one MIGRAD run
 MIGRAD_MAX_CALLS = 100000
 
 
-def read_minimizer_options(control_config):
+def read_minimizer_options(control_config, uses_eft=False):
     """Read the minimizer options of the ``[control]`` section.
 
     Parameters
     ----------
     control_config : configparser.SectionProxy or None
         ``[control]`` section of the main config.
+    uses_eft : bool, optional
+        Whether the run has one-loop EFT correlations, which sets the default number of
+        restarts: ``DEFAULT_MAX_RESTARTS`` with EFT correlations, 0 otherwise. Default False.
 
     Returns
     -------
     dict
         Keyword arguments of :class:`Minimizer`: ``max_restarts`` from
-        ``migrad-max-restarts`` (default ``DEFAULT_MAX_RESTARTS``; 0 restores the single
-        MIGRAD run without HESSE of earlier versions).
+        ``migrad-max-restarts`` (0 is the single MIGRAD run without HESSE of earlier
+        versions).
 
     Raises
     ------
     ValueError
         If the number of restarts is negative.
     """
-    max_restarts = DEFAULT_MAX_RESTARTS
+    default_restarts = DEFAULT_MAX_RESTARTS if uses_eft else 0
+    max_restarts = default_restarts
     if control_config is not None:
-        max_restarts = control_config.getint("migrad-max-restarts", DEFAULT_MAX_RESTARTS)
+        max_restarts = control_config.getint("migrad-max-restarts", default_restarts)
     if max_restarts < 0:
         raise ValueError(f"migrad-max-restarts must be >= 0, got {max_restarts}.")
     return {"max_restarts": max_restarts}

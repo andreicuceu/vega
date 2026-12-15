@@ -773,13 +773,19 @@ def test_migrad_restarts():
 
 
 def test_minimizer_options():
-    """migrad-max-restarts is read from [control]; negative values are refused."""
+    """migrad-max-restarts is read from [control]; negative values are refused.
+
+    The default is 2 restarts with EFT correlations and 0 (a single MIGRAD run, as in
+    earlier versions) without them.
+    """
     import configparser
 
     config = configparser.ConfigParser()
     config["control"] = {}
-    assert read_minimizer_options(config["control"]) == {"max_restarts": 2}
-    assert read_minimizer_options(None) == {"max_restarts": 2}
+    assert read_minimizer_options(config["control"], uses_eft=True) == {"max_restarts": 2}
+    assert read_minimizer_options(None, uses_eft=True) == {"max_restarts": 2}
+    assert read_minimizer_options(config["control"]) == {"max_restarts": 0}
+    assert read_minimizer_options(None) == {"max_restarts": 0}
     config["control"]["migrad-max-restarts"] = "0"
     assert read_minimizer_options(config["control"]) == {"max_restarts": 0}
     config["control"]["migrad-max-restarts"] = "-1"

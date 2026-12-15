@@ -227,9 +227,12 @@ coefficients) and ``log_lik()`` (the marginal likelihood) are no longer related 
 constant.
 
 The minimizer, the chi2 scans and the Monte Carlo fits minimize
-``fit_objective()``: by default :math:`\chi^2 + \log\det F`, i.e. :math:`-2 \log L`
-of the marginal likelihood up to a constant, the objective whose minimum the
-samplers' posterior refers to. With::
+``fit_objective()``: in runs with one-loop EFT correlations, by default
+:math:`\chi^2 + \log\det F`, i.e. :math:`-2 \log L` of the marginal likelihood up to a
+constant, the objective whose minimum the samplers' posterior refers to. In runs
+without EFT correlations the default is the :math:`\chi^2` of earlier versions for the
+fits, while the samplers keep the marginal likelihood; setting the option explicitly
+applies it to both. With::
 
     [control]
     marginalization-log-det = False

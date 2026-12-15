@@ -2,6 +2,7 @@ import sys
 
 import numpy as np
 
+from vega.eft_power_spectrum import uses_eft_power_spectrum
 from vega.minimizer import Minimizer, read_minimizer_options
 
 
@@ -51,7 +52,11 @@ class Analysis:
         self.config = main_config
         self._chi2_func = chi2_func
         control = main_config["control"] if "control" in main_config else None
-        self._minimizer_options = read_minimizer_options(control)
+        # Restarts on by default only with one-loop EFT correlations (see the minimizer)
+        uses_eft = any(
+            uses_eft_power_spectrum(corr_item.config["model"]) for corr_item in corr_items.values()
+        )
+        self._minimizer_options = read_minimizer_options(control, uses_eft=uses_eft)
         self._scan_minimizer = Minimizer(chi2_func, sampler_params, **self._minimizer_options)
         self._corr_items = corr_items
         self._data = data

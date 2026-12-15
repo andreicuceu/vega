@@ -591,6 +591,29 @@ def kaiser_interfaces(config_dir, data_paths, eft_options=None, standard_options
     return eft, standard
 
 
+def test_objective_and_restart_defaults(config_dir, data_paths):
+    """Marginal objective and minimizer restarts are the defaults only with EFT correlations.
+
+    Runs without EFT correlations keep the behaviour of earlier versions: the fits
+    minimize the chi2 (no log det F), the samplers' likelihood includes log det F, and
+    MIGRAD runs once. An explicit marginalization-log-det applies to both.
+    """
+    eft, standard = kaiser_interfaces(config_dir, data_paths)
+    assert eft.marginalization_log_det and eft._likelihood_log_det
+    assert eft.minimizer_options == {"max_restarts": 2}
+    assert not standard.marginalization_log_det and standard._likelihood_log_det
+    assert standard.minimizer_options == {"max_restarts": 0}
+
+    profile = build_interface(
+        config_dir,
+        data_paths,
+        "profile_objective",
+        correlations=("lyaxlya",),
+        main_sections={"control": {"marginalization-log-det": "False"}},
+    )
+    assert not profile.marginalization_log_det and not profile._likelihood_log_det
+
+
 def test_kaiser_limit_matches_standard_model(config_dir, data_paths):
     """eft-kaiser-only through the whole chain equals Vega's standard Kaiser model.
 

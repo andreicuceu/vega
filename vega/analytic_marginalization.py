@@ -44,10 +44,12 @@ priors), each evaluation computes
 which is the chi2 at the best-fit coefficients ``inv(F) b`` including the prior
 penalty, and adds ``log det F + sum(log sigma^2) - num_flat * log(2 pi)`` (Gaussian
 coefficients in the sum, flat ones in ``num_flat``) to minus twice the
-log-likelihood. The covariance is not modified. By default the minimizer and the
-samplers use this marginal likelihood; with ``marginalization-log-det = False`` in
-``[control]`` the ``log det F`` term is dropped, which gives the profile likelihood in
-these coefficients (``VegaInterface.fit_objective``).
+log-likelihood. The covariance is not modified. In runs with one-loop EFT
+correlations the minimizer and the samplers use this marginal likelihood by default;
+in other runs the samplers use it and the minimizer minimizes the chi2, as in earlier
+versions. ``marginalization-log-det`` in ``[control]`` sets both: with ``False`` the
+``log det F`` term is dropped, which gives the profile likelihood in these coefficients
+(``VegaInterface.fit_objective``).
 
 All marginalized coefficients use the same convention: the model itself is
 evaluated with the coefficients set to zero, and the coefficients are marginalized

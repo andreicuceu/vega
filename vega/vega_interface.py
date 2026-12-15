@@ -88,13 +88,6 @@ class VegaInterface:
         if self.marginalize_in_fit:
             print("Computing marginalized coefficients at every likelihood evaluation")
 
-        # Objective of the [analytic marginalization] parameters: the marginal likelihood
-        # (with log det F) by default, the profile likelihood in them without it
-        self.marginalization_log_det = self.main_config["control"].getboolean(
-            "marginalization-log-det", True
-        )
-        self.minimizer_options = read_minimizer_options(self.main_config["control"])
-
         # Initialize the individual components
         self.corr_items = {}
         for path in ini_files:
@@ -112,6 +105,26 @@ class VegaInterface:
             for name, corr_item in self.corr_items.items()
             if uses_eft_power_spectrum(corr_item.config["model"])
         ]
+
+        # Objective of the [analytic marginalization] parameters. With EFT correlations the
+        # default is the marginal likelihood (with log det F) for both the fits and the
+        # samplers. Without them the defaults of earlier versions are kept: the fits minimize
+        # the chi2 (profile in the linear coefficients) and the samplers use the marginal
+        # likelihood. An explicit marginalization-log-det applies to both. The minimizer
+        # restarts are also on by default only with EFT correlations, so that results of
+        # runs without them are unchanged.
+        uses_eft = bool(self.eft_correlations)
+        control_config = self.main_config["control"]
+        self.marginalization_log_det = control_config.getboolean(
+            "marginalization-log-det", uses_eft
+        )
+        if "marginalization-log-det" in control_config:
+            self._likelihood_log_det = self.marginalization_log_det
+        else:
+            self._likelihood_log_det = True
+        self.minimizer_options = read_minimizer_options(
+            self.main_config["control"], uses_eft=uses_eft
+        )
 
         # Read the inputs of the fiducial linear cosmology (installed below, once the
         # parameters are known, by set_linear_cosmology). The default no-wiggle column
@@ -503,7 +516,7 @@ class VegaInterface:
 
         # Integration over the [analytic marginalization] coefficients. Without log det F
         # (marginalization-log-det = False) this is the profile likelihood in them.
-        if self.marginalization.linear is not None and self.marginalization_log_det:
+        if self.marginalization.linear is not None and self._likelihood_log_det:
             log_norm -= 0.5 * self._linear_log_normalization
 
         # Compute log lik
@@ -536,9 +549,10 @@ class VegaInterface:
         chi2 (data and priors at the best-fit linear coefficients) plus ``log det F``,
         F = T.T P T + Lambda being the Fisher matrix of the linear coefficients, i.e.
         -2 ln L of the marginal likelihood up to a constant (``marginalization-log-det =
-        True``, default). With ``marginalization-log-det = False`` the term is dropped
-        and the objective is the chi2 of the profile likelihood in the linear
-        coefficients. F depends on the sampled parameters only through templates rebuilt
+        True``, the default in runs with EFT correlations). With
+        ``marginalization-log-det = False`` (the default without EFT correlations, as in
+        earlier versions) the term is dropped and the objective is the chi2 of the
+        profile likelihood in the linear coefficients. F depends on the sampled parameters only through templates rebuilt
         at every evaluation (e.g. the EFT coefficients), so for fixed templates the two
         objectives differ by a constant.
 
