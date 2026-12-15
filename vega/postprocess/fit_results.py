@@ -144,6 +144,17 @@ class FitResults:
         hdul = fits.open(find_file(path))
 
         self.chisq = hdul["BESTFIT"].header["FVAL"]
+
+        # Terms of the objective at the best fit, in files written since they exist
+        from vega.output import FIT_STATISTICS_CARDS
+
+        self.fit_statistics = {
+            key: hdul["BESTFIT"].header[card]
+            for card, (key, _) in FIT_STATISTICS_CARDS.items()
+            if card in hdul["BESTFIT"].header
+        }
+        if "OBJFVAL" in hdul["BESTFIT"].header:
+            self.fit_statistics["objective"] = hdul["BESTFIT"].header["OBJFVAL"]
         self.valid = hdul["BESTFIT"].header["VALID"]
         self.accurate = hdul["BESTFIT"].header["ACCURATE"]
         self.names = hdul["BESTFIT"].data["names"]

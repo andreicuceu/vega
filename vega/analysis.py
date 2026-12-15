@@ -2,7 +2,7 @@ import sys
 
 import numpy as np
 
-from vega.minimizer import Minimizer
+from vega.minimizer import Minimizer, read_minimizer_options
 
 
 class Analysis:
@@ -32,7 +32,8 @@ class Analysis:
         Parameters
         ----------
         chi2_func : function
-            Chi2 function to minimize
+            Objective to minimize: the chi2, or -2 ln L with analytically marginalized
+            parameters (``VegaInterface.fit_objective``)
         sampler_params : dict
             Dictionary with the sampling parameters
         main_config : ConfigParser
@@ -49,7 +50,9 @@ class Analysis:
         """
         self.config = main_config
         self._chi2_func = chi2_func
-        self._scan_minimizer = Minimizer(chi2_func, sampler_params)
+        control = main_config["control"] if "control" in main_config else None
+        self._minimizer_options = read_minimizer_options(control)
+        self._scan_minimizer = Minimizer(chi2_func, sampler_params, **self._minimizer_options)
         self._corr_items = corr_items
         self._data = data
         self.mc_config = mc_config
@@ -256,7 +259,7 @@ class Analysis:
 
         np.random.seed(seed)
         sample_params = self.mc_config["sample"]
-        minimizer = Minimizer(self._chi2_func, sample_params)
+        minimizer = Minimizer(self._chi2_func, sample_params, **self._minimizer_options)
 
         self.mc_bestfits = {}
         self.mc_covariances = []

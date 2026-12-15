@@ -19,7 +19,7 @@ from vega.linear_cosmology import (
     LinearCosmology,
     get_linear_cosmology,
 )
-from vega.minimizer import Minimizer
+from vega.minimizer import Minimizer, read_minimizer_options
 from vega.model import Model
 from vega.output import Output
 from vega.parameters.param_utils import get_default_values
@@ -87,6 +87,13 @@ class VegaInterface:
         )
         if self.marginalize_in_fit:
             print("Computing marginalized coefficients at every likelihood evaluation")
+
+        # Objective of the [analytic marginalization] parameters: the marginal likelihood
+        # (with log det F) by default, the profile likelihood in them without it
+        self.marginalization_log_det = self.main_config["control"].getboolean(
+            "marginalization-log-det", True
+        )
+        self.minimizer_options = read_minimizer_options(self.main_config["control"])
 
         # Initialize the individual components
         self.corr_items = {}
@@ -252,14 +259,17 @@ class VegaInterface:
         # Refuse model options that are inconsistent with the sampled/scanned parameters
         if self._has_data:
             interface_utils.check_metal_model_options(self)
+            self._check_excluded_eft_coefficients()
 
         # Initialize the minimizer and the analysis objects
         if not self.sample_params["limits"]:
             self.minimizer = None
         else:
-            self.minimizer = Minimizer(self.chi2, self.sample_params)
+            self.minimizer = Minimizer(
+                self.fit_objective, self.sample_params, **self.minimizer_options
+            )
         self.analysis = Analysis(
-            self.chi2,
+            self.fit_objective,
             self.sample_params,
             self.main_config,
             self.corr_items,
@@ -304,8 +314,10 @@ class VegaInterface:
         # Initialize the monte carlo flag
         self.monte_carlo = False
 
-        # Term of the [analytic marginalization] coefficients in the last log-likelihood
+        # Terms of the [analytic marginalization] coefficients in the last chi2 evaluation:
+        # the normalization of the marginal likelihood and its log det F part
         self._linear_log_normalization = 0.0
+        self._linear_log_det = 0.0
 
         # Initialize vega plots
         self.plots = None
@@ -393,6 +405,7 @@ class VegaInterface:
                 linear_solution = self.marginalization.linear.solve(model_cf)
         except utils.VegaModelError:
             self._linear_log_normalization = 0.0
+            self._linear_log_det = 0.0
 
             if return_marg_coeff and self._random_marg_coeff is not None:
                 return 1e100, self._random_marg_coeff
@@ -415,6 +428,7 @@ class VegaInterface:
         if linear_solution is not None:
             chi2 = linear_solution.chi2
             self._linear_log_normalization = linear_solution.log_normalization
+            self._linear_log_det = linear_solution.log_det_normal_matrix
 
         # Compute chisq for the case where we use the global covariance
         elif self._use_global_cov:
@@ -487,8 +501,9 @@ class VegaInterface:
         if self._use_global_cov:
             log_norm -= 0.5 * self.masked_global_log_cov_det
 
-        # Integration over the [analytic marginalization] coefficients
-        if self.marginalization.linear is not None:
+        # Integration over the [analytic marginalization] coefficients. Without log det F
+        # (marginalization-log-det = False) this is the profile likelihood in them.
+        if self.marginalization.linear is not None and self.marginalization_log_det:
             log_norm -= 0.5 * self._linear_log_normalization
 
         # Compute log lik
@@ -513,6 +528,107 @@ class VegaInterface:
             return log_lik, None
 
         return log_lik
+
+    def fit_objective(self, params=None, direct_pk=None):
+        """Objective minimized by the fits: chi2, plus log det F of the marginal likelihood.
+
+        Without ``[analytic marginalization]`` parameters this is the chi2. With them, the
+        chi2 (data and priors at the best-fit linear coefficients) plus ``log det F``,
+        F = T.T P T + Lambda being the Fisher matrix of the linear coefficients, i.e.
+        -2 ln L of the marginal likelihood up to a constant (``marginalization-log-det =
+        True``, default). With ``marginalization-log-det = False`` the term is dropped
+        and the objective is the chi2 of the profile likelihood in the linear
+        coefficients. F depends on the sampled parameters only through templates rebuilt
+        at every evaluation (e.g. the EFT coefficients), so for fixed templates the two
+        objectives differ by a constant.
+
+        Parameters
+        ----------
+        params : dict, optional
+            Computation parameters, by default None
+        direct_pk : 1D array or None, optional
+            Full P(k) used directly (see ``chi2``), by default None
+
+        Returns
+        -------
+        float
+            Objective value.
+        """
+        chi2 = self.chi2(params, direct_pk)
+        if self.marginalization.linear is None or not self.marginalization_log_det:
+            return chi2
+        return chi2 + self._linear_log_det
+
+    def compute_fit_statistics(self, params=None):
+        """Terms of the objective and the linear coefficients at one point.
+
+        Parameters
+        ----------
+        params : dict, optional
+            Sampled parameters, by default None (the ``[parameters]`` values).
+
+        Returns
+        -------
+        dict
+            - ``chi2``: chi2 of the data plus both prior terms (the profile objective);
+            - ``chi2_data``: chi2 of the data at the best-fit linear coefficients;
+            - ``chi2_prior_linear``: Gaussian prior term of the ``[analytic
+              marginalization]`` coefficients at their best-fit values;
+            - ``chi2_prior_nonlinear``: prior term of the sampled parameters;
+            - ``log_det_fisher``: log det F of the linear coefficients (0 without them);
+            - ``num_effective_linear``: tr[(F - Lambda) inv(F)], the number of linear
+              coefficients set by the data;
+            - ``objective``: the minimized objective (``fit_objective``);
+            - ``marginalization_log_det``: whether the objective includes log det F.
+        """
+        chi2 = self.chi2(params)
+        chi2_prior_nonlinear = self.compute_prior_chi2(params)
+
+        linear = self.marginalization.linear
+        statistics = {
+            "chi2": chi2,
+            "chi2_data": chi2 - chi2_prior_nonlinear,
+            "chi2_prior_linear": 0.0,
+            "chi2_prior_nonlinear": chi2_prior_nonlinear,
+            "log_det_fisher": 0.0,
+            "num_effective_linear": 0.0,
+            "objective": chi2,
+            "marginalization_log_det": self.marginalization_log_det,
+        }
+        if linear is not None and linear.last_solution is not None and chi2 < 1e100:
+            solution = linear.last_solution
+            statistics["chi2_data"] = solution.data_chi2
+            statistics["chi2_prior_linear"] = solution.prior_chi2
+            statistics["log_det_fisher"] = solution.log_det_normal_matrix
+            statistics["num_effective_linear"] = solution.num_effective
+            if self.marginalization_log_det:
+                statistics["objective"] = chi2 + solution.log_det_normal_matrix
+
+        return statistics
+
+    def _check_excluded_eft_coefficients(self):
+        """Refuse sampling EFT coefficients that are fixed to zero in some correlation.
+
+        Raises
+        ------
+        ValueError
+            If a coefficient excluded from an EFT model (``bGamma3`` of the continuous
+            tracers without ``eft-lya-bgamma3``) is sampled, scanned or Monte Carlo sampled.
+        """
+        varied = set(self.sample_params["limits"])
+        if self.mc_config is not None:
+            varied |= set(self.mc_config["sample"]["limits"])
+        if "chi2 scan" in self.main_config:
+            varied |= set(self.main_config["chi2 scan"])
+
+        for name, model in self.models.items():
+            excluded = set(getattr(model.Pk_core, "excluded_coefficients", ())) & varied
+            if excluded:
+                raise ValueError(
+                    f"{sorted(excluded)} are fixed to zero in '{name}' (exact identity of the "
+                    "forest cubic-bias templates) and cannot be varied. Set "
+                    "'eft-lya-bgamma3 = True' in [model] to keep them."
+                )
 
     def _get_lcl_prms(self, params=None):
         """Build a local copy of computation parameters, applying blinding if needed.
@@ -680,7 +796,7 @@ class VegaInterface:
 
         # Reset the minimizer
         sample_params = self.mc_config["sample"]
-        self.minimizer = Minimizer(self.chi2, sample_params)
+        self.minimizer = Minimizer(self.fit_objective, sample_params, **self.minimizer_options)
 
         # Check if we need to run a forecast and get the seed
         forecast = self.main_config["control"].getboolean("forecast", False)
@@ -853,8 +969,15 @@ class VegaInterface:
         }
         self.marginalization.add_templates(self.bestfit_model, per_correlation_coeff)
 
+        # Terms of the objective at the best fit. The chi2 (data and priors at the
+        # best-fit linear coefficients) defines the goodness of fit; with the marginal
+        # objective it differs from the minimized value by log det F.
+        self.fit_statistics = self.compute_fit_statistics(self.minimizer.values)
+        self.fit_statistics["num_migrad_restarts"] = self.minimizer.num_restarts
+        self.minimizer.fit_statistics = self.fit_statistics
+
         num_pars = self.num_model_params
-        self.chisq = self.minimizer.fmin.fval
+        self.chisq = self.fit_statistics["chi2"]
         self.reduced_chisq = self.chisq / (self.total_data_size - num_pars)
         self.p_value = 1 - scipy.stats.chi2.cdf(self.chisq, self.total_data_size - num_pars)
         self.minimizer.p_value = self.p_value
@@ -868,6 +991,21 @@ class VegaInterface:
             f"fitted parameters: {num_fitted_params}, "
             f"other marginalized parameters: {self.dof_counts['num_other_marginalized']}"
         )
+        if linear is not None:
+            statistics = self.fit_statistics
+            objective_name = "marginal" if self.marginalization_log_det else "profile"
+            print(
+                f"chi^2 data: {statistics['chi2_data']:.3f}, prior (linear): "
+                f"{statistics['chi2_prior_linear']:.3f}, prior (non-linear): "
+                f"{statistics['chi2_prior_nonlinear']:.3f}, log det F: "
+                f"{statistics['log_det_fisher']:.3f}, N_eff (linear): "
+                f"{statistics['num_effective_linear']:.2f}, {objective_name} objective: "
+                f"{statistics['objective']:.3f}"
+            )
+            print(
+                "Errors of the linear coefficients are conditional on the best-fit values "
+                "of the sampled parameters."
+            )
         print("----------------------------------------------------\n")
 
         if self.percival_correction != 1.0:
