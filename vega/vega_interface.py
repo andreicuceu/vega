@@ -64,10 +64,7 @@ class VegaInterface:
         self.main_config.optionxform = lambda option: option
         self.main_config.read(utils.find_file(main_path))
 
-        # Read the inputs of the fiducial linear cosmology (installed below, once the
-        # parameters are known, by set_linear_cosmology)
         self.fiducial = {}
-        linear_cosmology = self.read_linear_cosmology(self.main_config["fiducial"])
 
         # Read the effective redshift and the data config paths
         self.fiducial["z_eff"] = self.main_config["data sets"].getfloat("zeff")
@@ -108,6 +105,13 @@ class VegaInterface:
             for name, corr_item in self.corr_items.items()
             if uses_eft_power_spectrum(corr_item.config["model"])
         ]
+
+        # Read the inputs of the fiducial linear cosmology (installed below, once the
+        # parameters are known, by set_linear_cosmology). The default no-wiggle column
+        # depends on whether any correlation uses the one-loop EFT model.
+        linear_cosmology = self.read_linear_cosmology(
+            self.main_config["fiducial"], uses_eft=bool(self.eft_correlations)
+        )
 
         # Read parameters
         self.params = self._read_parameters(self.corr_items, self.main_config["parameters"])
@@ -897,11 +901,16 @@ class VegaInterface:
         return self.minimizer
 
     @staticmethod
-    def read_linear_cosmology(fiducial_config):
+    def read_linear_cosmology(fiducial_config, uses_eft=False):
         """Read the inputs of the fiducial linear cosmology from the [fiducial] section.
 
         The FITS template (``filename``) provides the columns ``K`` [h/Mpc], ``PK`` and the
-        no-wiggle column selected with ``no-wiggle-column`` (default ``PKSB``) [(Mpc/h)^3],
+        no-wiggle column selected with ``no-wiggle-column`` [(Mpc/h)^3]. Its default is
+        ``PKNW`` (the discrete-sine-transform no-wiggle spectrum of the eftkernels templates)
+        when any correlation uses the one-loop EFT model, and ``PKSB`` (the Kirkby et al. 2013
+        sideband spectrum) otherwise. ``PKSB`` is negative below about 1e-3 h/Mpc, which the
+        EFT backend does not accept. In runs mixing EFT and other correlations, the selected
+        column is used by all of them.
         and the header keywords ``ZREF``, ``OM``, ``OL``, ``DM`` and ``DH`` [Mpc/h]. The
         optional keywords ``F_ZREF`` (growth rate at ZREF), ``SIGMA8_ZREF`` and ``RDRAG``
         [Mpc] (converted to Mpc/h with h = ``H0`` / 100) are read when present; templates
@@ -913,6 +922,9 @@ class VegaInterface:
         ----------
         fiducial_config : configparser.SectionProxy
             [fiducial] section of the main config.
+        uses_eft : bool, optional
+            Whether any correlation of the run uses the one-loop EFT model
+            (``power-spectrum = eft1loop``); sets the default no-wiggle column. Default False.
 
         Returns
         -------
@@ -930,15 +942,18 @@ class VegaInterface:
         path = utils.find_file(os.path.expandvars(path))
         print("INFO: reading input Pk {}".format(path))
 
-        no_wiggle_column = fiducial_config.get("no-wiggle-column", "PKSB")
+        default_no_wiggle_column = "PKNW" if uses_eft else "PKSB"
+        no_wiggle_column = fiducial_config.get("no-wiggle-column", default_no_wiggle_column)
 
         with fits.open(path) as hdul:
             header = hdul[1].header
             columns = hdul[1].columns.names
             if no_wiggle_column not in columns:
                 raise ValueError(
-                    f"no-wiggle-column = {no_wiggle_column} in [fiducial], but the template "
-                    f"{path} has the columns {columns}."
+                    f"no-wiggle-column = {no_wiggle_column} in [fiducial] (default "
+                    f"{default_no_wiggle_column}), but the template {path} has the columns "
+                    f"{columns}. Templates for the EFT model are made with eftkernels' "
+                    "make_template."
                 )
 
             k = hdul[1].data["K"]

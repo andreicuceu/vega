@@ -187,7 +187,7 @@ class EFTPowerSpectrum:
     Holds one ``eftkernels.EFTModel`` for the tracer pair, evaluated on Gauss-Legendre
     mu_k nodes and on the Hankel k grid. :meth:`compute` returns the stack
     ``[core, T_1, ..., T_N]`` of shape (n_stack, n_mu, n_k) multiplied by the
-    window W(k, mu) = G(k, mu) exp(-s^2 k^n / 2) 1[k_min_fft <= k <= k_max].
+    window W(k, mu) = G(k, mu) exp[-ln 2 (k / k_1/2)^n] 1[k_min_fft <= k <= k_max].
 
     The linear cosmology (P_lin, P_nw, f_fid, r_d at z_eff) is installed explicitly
     with :meth:`prepare_linear_cosmology` before the first evaluation, and can be
@@ -517,7 +517,7 @@ class EFTPowerSpectrum:
     def compute_window(self, params=None):
         """Multiplicative window W(k, mu) applied to every member of the stack.
 
-        W = G(k, mu) x exp(-s^2 k^n / 2) x 1[k_min_fft <= k <= k_max], with G = 1 without
+        W = G(k, mu) x exp[-ln 2 (k / k_1/2)^n] x 1[k_min_fft <= k <= k_max], with G = 1 without
         model binning. Cached and recomputed only when the bin sizes change.
 
         Parameters

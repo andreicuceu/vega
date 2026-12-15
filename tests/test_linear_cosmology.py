@@ -261,6 +261,44 @@ def test_loader_no_wiggle_column(tmp_path):
         )
 
 
+def test_loader_default_no_wiggle_column(tmp_path):
+    """The default no-wiggle column is PKNW with EFT correlations and PKSB otherwise."""
+    with fits.open(find_file(DESI_TEMPLATE)) as hdul:
+        columns = [
+            fits.Column(name=name, format="D", array=hdul[1].data[name])
+            for name in ("K", "PK", "PKSB")
+        ]
+        columns.append(fits.Column(name="PKNW", format="D", array=2 * hdul[1].data["PKSB"]))
+        table = fits.BinTableHDU.from_columns(columns)
+        for keyword in ("ZREF", "OM", "OL", "DM", "DH"):
+            table.header[keyword] = hdul[1].header[keyword]
+        pksb = np.array(hdul[1].data["PKSB"])
+
+    template_path = tmp_path / "template_with_pknw.fits"
+    table.writeto(template_path)
+
+    standard_cosmology = VegaInterface.read_linear_cosmology(
+        fiducial_section(filename=str(template_path))
+    )
+    np.testing.assert_array_equal(standard_cosmology.pk_no_wiggle, pksb)
+
+    eft_cosmology = VegaInterface.read_linear_cosmology(
+        fiducial_section(filename=str(template_path)), uses_eft=True
+    )
+    np.testing.assert_array_equal(eft_cosmology.pk_no_wiggle, 2 * pksb)
+
+    # An explicit option overrides the default
+    eft_sideband_cosmology = VegaInterface.read_linear_cosmology(
+        fiducial_section(filename=str(template_path), **{"no-wiggle-column": "PKSB"}),
+        uses_eft=True,
+    )
+    np.testing.assert_array_equal(eft_sideband_cosmology.pk_no_wiggle, pksb)
+
+    # A template without PKNW (e.g. the DESI 2024 one) fails with the EFT default
+    with pytest.raises(ValueError, match="default PKNW"):
+        VegaInterface.read_linear_cosmology(fiducial_section(), uses_eft=True)
+
+
 # ----------------------------------------------------------------------------------------------
 # Entry point and growth normalization (lightweight Lya x Lya configuration without metals)
 # ----------------------------------------------------------------------------------------------

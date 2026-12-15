@@ -348,7 +348,8 @@ def write_eft_configs(
     main = {
         "data sets": {"zeff": Z_EFF, "ini files": " ".join(ini_files)},
         "cosmo-fit type": cosmo_fit_type,
-        "fiducial": {"filename": EFT_TEMPLATE, "no-wiggle-column": NO_WIGGLE_COLUMN},
+        # no-wiggle-column is left to its default for EFT runs (NO_WIGGLE_COLUMN = PKNW)
+        "fiducial": {"filename": EFT_TEMPLATE},
         "control": {},
         "output": {"filename": str(directory / f"{tag}_output")},
         "sample": {},

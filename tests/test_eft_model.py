@@ -279,6 +279,15 @@ def test_fiducial_growth_rate_and_normalization(separate_interface):
         np.testing.assert_allclose(model.Xi_core.xi_growth, expected_growth**2, rtol=1e-14)
 
 
+def test_default_no_wiggle_column_is_pknw(separate_interface):
+    """Without no-wiggle-column, EFT runs take the PKNW column of the template."""
+    with fits.open(find_file(eft_cases.EFT_TEMPLATE)) as hdul:
+        pk_no_wiggle = np.array(hdul[1].data[eft_cases.NO_WIGGLE_COLUMN])
+
+    assert eft_cases.NO_WIGGLE_COLUMN == "PKNW"
+    np.testing.assert_array_equal(separate_interface.linear_cosmology.pk_no_wiggle, pk_no_wiggle)
+
+
 def test_set_linear_cosmology_rebuilds_eft_model(config_dir, data_paths):
     """A changed P_lin changes xi consistently; reinstalling restores it bit for bit."""
     vega = build_interface(config_dir, data_paths, "cosmology", dilations="separate")
@@ -528,6 +537,8 @@ def kaiser_interfaces(config_dir, data_paths, eft_options=None, standard_options
             "pk-damping-power": eft_cases.DAMPING_POWER,
         }
         | (standard_options or {}),
+        # Same no-wiggle spectrum as the EFT run (PKNW is the default only with eft1loop)
+        main_sections={"fiducial": {"no-wiggle-column": eft_cases.NO_WIGGLE_COLUMN}},
         parameters=parameters,
     )
     return eft, standard
