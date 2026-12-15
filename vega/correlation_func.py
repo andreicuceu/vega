@@ -310,6 +310,71 @@ class CorrelationFunction:
 
         return xi, rescaled_r, rescaled_mu
 
+    def compute_stack(self, pk_stack, PktoXi_obj, params):
+        """Compute the correlation functions of a stack of P(k, mu) (EFT model).
+
+        Every member of the stack (core and additive templates) goes through the same
+        linear operations: the AP rescaling of (r, mu) of :meth:`compute_core` (with the
+        ``drp`` shift of the discrete tracer), the stacked Hankel transform
+        (``PktoXi.compute_stack``), and the per-bin bias evolution and growth scaling of
+        :meth:`compute`. No additive configuration-space terms are included.
+
+        Parameters
+        ----------
+        pk_stack : 3D Array
+            Stack of power spectra on the (mu_k, k) nodes of ``PktoXi_obj``, shape
+            (n_stack, n_mu, n_k)
+        PktoXi_obj : vega.PktoXi
+            Transform object (with the quadrature weights of the stack's mu nodes)
+        params : dict
+            Computation parameters
+
+        Returns
+        -------
+        2D Array
+            Correlation functions on the model grid, shape (n_stack, n_r)
+
+        Raises
+        ------
+        NotImplementedError
+            With a single multipole requested, or with QSO radiation, relativistic,
+            standard-asymmetry or UV shot-noise terms, which are not implemented for
+            the stacked (EFT) path.
+        """
+        if self._multipole >= 0:
+            raise NotImplementedError("single_multipole is not supported by the stacked path.")
+        if (
+            self.radiation_flag
+            or self.relativistic_flag
+            or self.asymmetry_flag
+            or self.uv_shotnoise_flag
+        ):
+            raise NotImplementedError(
+                "QSO radiation, relativistic, asymmetry and UV shot-noise terms are not "
+                "implemented for the stacked (EFT) correlation function."
+            )
+
+        # Configuration-space AP rescaling and redshift-error shift, as in compute_core
+        delta_rp = 0.0
+        if self._delta_rp_name is not None:
+            delta_rp = params.get(self._delta_rp_name, 0.0)
+
+        ap, at = self._scale_params.get_ap_at(
+            params, corr_name=self._corr_name, metal_corr=self._metal_corr
+        )
+        rescaled_r, rescaled_mu = self._rescale_coords(
+            self._r, self._mu, ap * self._ap_dt, at * self._at_dt, delta_rp
+        )
+        self.rescaled_coordinates = (rescaled_r, rescaled_mu)
+
+        xi_stack = PktoXi_obj.compute_stack(rescaled_r, rescaled_mu, pk_stack)
+
+        # Per-bin bias evolution and growth, applied to every member in the order of compute
+        xi_stack *= self.compute_bias_evol(params)
+        xi_stack *= self.xi_growth
+
+        return xi_stack
+
     def _compute_data_template_correction(self, cosmo):
         """Automatically compute a scale factor to correct between any difference
         between catalogue cosmology (normally picca) and template cosmology"""

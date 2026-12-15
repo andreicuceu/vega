@@ -11,7 +11,7 @@ from vega.utils import VegaBoundsError, bin_averaged_legendre
 class PktoXi:
     """Transform a 2D power spectrum to a correlation function"""
 
-    def __init__(self, k_grid, muk_grid, config, dmu_smooth_xiell=0):
+    def __init__(self, k_grid, muk_grid, config, dmu_smooth_xiell=0, mu_weights=None, ell_max=None):
         """Initialize the FFTLog and the Legendre polynomials
 
         Parameters
@@ -25,12 +25,27 @@ class PktoXi:
         dmu_smooth_xiell: float
             Mu bin spacing that smooths Legendre polynomials. Might be useful
             in r,mu grid.
+        mu_weights : array_like or None, shape (n_mu,), optional
+            Quadrature weights of the mu_k nodes on [0, 1] (e.g. Gauss-Legendre weights
+            mapped to [0, 1], summing to 1). When given, the multipoles are
+            P_ell(k) = (2 ell + 1) sum_i w_i L_ell(mu_i) P(k, mu_i), for spectra even in mu.
+            Default is None: the midpoint rule with weight 1 / n_mu on a midpoint grid,
+            the established path (unchanged).
+        ell_max : int or None, optional
+            Maximum even multipole. Default is None, which reads ``ell_max`` from the
+            config with default 6.
+
+        Raises
+        ------
+        ValueError
+            If the quadrature weights do not match the mu_k nodes, or if they are
+            combined with ``old_fftlog``.
         """
         self.k_grid = k_grid
         self.muk_grid = muk_grid
         self.dmuk = 1 / len(muk_grid)
 
-        self.ell_max = config.getint("ell_max", 6)
+        self.ell_max = config.getint("ell_max", 6) if ell_max is None else int(ell_max)
         self._old_fftlog = config.getboolean("old_fftlog", False)
         self._extrap = config.getboolean("fht_extrap", False)
         fht_lowring = config.getboolean("fht_lowring", True)
@@ -54,6 +69,29 @@ class PktoXi:
                 )
             else:
                 self.legendre_xi[ell] = special.legendre(ell)
+
+        # Quadrature weights for the separate (weighted) projection path
+        self.mu_weights = None
+        if mu_weights is not None:
+            mu_weights = np.asarray(mu_weights, dtype=float).ravel()
+            if mu_weights.size != np.size(muk_grid):
+                raise ValueError(
+                    f"Got {mu_weights.size} mu quadrature weights for {np.size(muk_grid)} nodes."
+                )
+            if self._old_fftlog:
+                raise ValueError("mu quadrature weights are not supported with old_fftlog.")
+            self.mu_weights = mu_weights
+
+        # Projection matrix (n_ells, n_mu) of the stacked transform, (2 ell + 1) w_i L_ell(mu_i).
+        # Without explicit weights it uses the midpoint weight 1 / n_mu.
+        mu_nodes = np.ravel(self.muk_grid)
+        stack_weights = np.full(mu_nodes.size, self.dmuk) if mu_weights is None else mu_weights
+        self.projection_matrix = np.array(
+            [
+                (2 * ell + 1) * stack_weights * special.legendre(ell)(mu_nodes)
+                for ell in self.ell_vals
+            ]
+        )
 
     @classmethod
     def init_from_Pk(cls, pk, config, dmu_smooth_xiell=0):
@@ -117,6 +155,10 @@ class PktoXi:
         if self._old_fftlog:
             return self.pk_to_xi(r_grid, mu_grid, pk, single_ell)
 
+        # Explicit quadrature weights use a separate path; the midpoint path below is unchanged
+        if self.mu_weights is not None:
+            return self._compute_weighted(r_grid, mu_grid, pk, single_ell)
+
         # Check if we need only one multipole
         ell_vals = self.ell_vals
         if not single_ell < 0:
@@ -153,6 +195,163 @@ class PktoXi:
         # Sum over the multipoles
         full_xi = np.sum(xi_ell_arr, axis=0)
         return full_xi
+
+    def _compute_weighted(self, r_grid, mu_grid, pk, single_ell=-1):
+        """Compute the correlation function of one P(k, mu) with explicit mu weights.
+
+        Same operations as :meth:`compute`, with the multipoles projected with the
+        quadrature weights ``mu_weights`` (one row of ``projection_matrix`` per
+        multipole) instead of the midpoint rule. This is the single-spectrum reference
+        of :meth:`compute_stack`.
+
+        Parameters
+        ----------
+        r_grid : 1D Array
+            Separations r of the output correlation, in Mpc/h, shape (n_r,)
+        mu_grid : 1D Array
+            Cosines mu = r_par / r of the output correlation, shape (n_r,)
+        pk : 2D Array
+            Power spectrum on the (mu_k, k) nodes, shape (n_mu, n_k), in (Mpc/h)^3
+        single_ell : int, optional
+            If >= 0, return the multipole xi_ell(r) of this order only, by default -1
+
+        Returns
+        -------
+        1D Array
+            Correlation function at (r, mu), shape (n_r,)
+
+        Raises
+        ------
+        VegaBoundsError
+            If an r value lies outside the range of the FFTLog output grid.
+        """
+        ell_vals = self.ell_vals
+        if not single_ell < 0:
+            if type(single_ell) is not int or single_ell not in self.ell_vals:
+                raise ValueError(f"single_ell must be one of {self.ell_vals}, got {single_ell}.")
+            ell_vals = (single_ell,)
+
+        mask = r_grid != 0
+        full_xi = np.zeros(len(r_grid))
+        for ell in ell_vals:
+            # Quadrature projection, P_ell(k) = (2 ell + 1) sum_i w_i L_ell(mu_i) P(k, mu_i)
+            pk_ell = self.projection_matrix[self.ell_vals.index(ell)] @ pk
+
+            # Hankel transform and cubic interpolation in log r
+            r_fft, xi_fft = self.fftlog_objects[ell](pk_ell, extrap=self._extrap)
+            xi_interp = interpolate.interp1d(np.log(r_fft), xi_fft, kind="cubic")
+
+            xi_ell = np.zeros(len(r_grid))
+            try:
+                xi_ell[mask] = xi_interp(np.log(r_grid[mask]))
+            except ValueError as exc:
+                raise VegaBoundsError from exc
+
+            if not single_ell < 0:
+                return xi_ell
+
+            full_xi += xi_ell * self.legendre_xi[ell](mu_grid)
+
+        return full_xi
+
+    def compute_pk_ells_stack(self, pk_stack):
+        """Project a stack of P(k, mu) onto Legendre multipoles with one matrix product.
+
+        Parameters
+        ----------
+        pk_stack : 3D Array
+            Stack of power spectra on the (mu_k, k) nodes, shape (n_stack, n_mu, n_k),
+            in (Mpc/h)^3 (or per unit coefficient for templates)
+
+        Returns
+        -------
+        3D Array
+            Multipoles P_ell(k), shape (n_stack, n_ells, n_k), for ell in ``ell_vals``,
+            with the weights of ``projection_matrix`` (quadrature or midpoint)
+        """
+        return np.matmul(self.projection_matrix, pk_stack)
+
+    def compute_xi_ells_stack(self, pk_stack):
+        """Hankel-transform the multipoles of a stack of P(k, mu).
+
+        Parameters
+        ----------
+        pk_stack : 3D Array
+            Stack of power spectra on the (mu_k, k) nodes, shape (n_stack, n_mu, n_k)
+
+        Returns
+        -------
+        list of (1D Array, 2D Array)
+            For each ell in ``ell_vals``, the FFTLog output separations r_fft (n_fft,),
+            in Mpc/h, and the multipoles xi_ell(r_fft) of all members, (n_stack, n_fft).
+        """
+        pk_ell_stack = self.compute_pk_ells_stack(pk_stack)
+
+        # mcfit transforms the whole stack along the last axis (one batched FFT per ell)
+        return [
+            self.fftlog_objects[ell](pk_ell_stack[:, i], axis=-1, extrap=self._extrap)
+            for i, ell in enumerate(self.ell_vals)
+        ]
+
+    def compute_stack(self, r_grid, mu_grid, pk_stack):
+        """Compute the correlation functions of a stack of P(k, mu).
+
+        The transform is linear, so every member of the stack (e.g. the EFT core
+        spectrum and its additive templates) goes through the same operations in one
+        pass: Legendre projection to ell = 0, 2, ..., ell_max with the weights of
+        ``projection_matrix`` (one matrix product), mcfit ``P2xi`` of the whole stack,
+        cubic interpolation in log r of all members at once (``interp1d(kind='cubic')``
+        as in :meth:`compute`) and the Legendre sum at the given (r, mu). Member i equals
+        :meth:`compute` (midpoint weights) or the weighted single-spectrum path
+        applied to ``pk_stack[i]``, up to roundoff.
+
+        Parameters
+        ----------
+        r_grid : 1D Array
+            Separations r of the output correlation, in Mpc/h, shape (n_r,)
+        mu_grid : 1D Array
+            Cosines mu = r_par / r of the output correlation, shape (n_r,)
+        pk_stack : 3D Array
+            Stack of power spectra on the (mu_k, k) nodes, shape (n_stack, n_mu, n_k)
+
+        Returns
+        -------
+        2D Array
+            Correlation functions, shape (n_stack, n_r). Points with r = 0 are zero.
+
+        Raises
+        ------
+        ValueError
+            If used with ``old_fftlog``.
+        VegaBoundsError
+            If an r value lies outside the range of the FFTLog output grid.
+        """
+        if self._old_fftlog:
+            raise ValueError("The stacked transform is not available with old_fftlog.")
+
+        pk_stack = np.asarray(pk_stack)
+        xi_ells_fft = self.compute_xi_ells_stack(pk_stack)
+
+        mask = r_grid != 0
+        log_r = np.log(r_grid[mask])
+        mu_masked = mu_grid[mask]
+
+        xi_masked = np.zeros((pk_stack.shape[0], log_r.size))
+        for ell, (r_fft, xi_fft) in zip(self.ell_vals, xi_ells_fft):
+            # One cubic spline in log r for all members of the stack
+            xi_interp = interpolate.interp1d(np.log(r_fft), xi_fft, kind="cubic", axis=-1)
+            try:
+                xi_ell = xi_interp(log_r)
+            except ValueError as exc:
+                raise VegaBoundsError from exc
+
+            # Legendre sum at the (AP-rescaled) mu of each point (in place, no temporary)
+            xi_ell *= self.legendre_xi[ell](mu_masked)
+            xi_masked += xi_ell
+
+        xi_stack = np.zeros((pk_stack.shape[0], len(r_grid)))
+        xi_stack[:, mask] = xi_masked
+        return xi_stack
 
     @staticmethod
     def Pk2Mp(ar, k, pk, ell_vals, muk, dmuk, tform=None):
