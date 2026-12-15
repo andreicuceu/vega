@@ -26,6 +26,11 @@ History
   ``set_growth_normalization``; default z_fid). Existing results are bit-identical. Editing
   the mirrored entries of ``VegaInterface.fiducial`` (e.g. ``fiducial["Omega_de"]``) is now
   refused; use ``set_linear_cosmology``.
+* The high-k regulator of the EFT model is parametrized by its half-power wavenumber:
+  ``eft-regulator-k-half`` (h/Mpc) and ``eft-regulator-power`` n, P -> P exp[-ln 2
+  (k / k_1/2)^n], both required; ``pk-damping-scale``/``pk-damping-power`` are refused
+  with ``eft1loop`` (equivalent k_1/2 = (2 ln 2 / s^2)^(1/n)). FFTLog resolution
+  ``eft-nmax`` defaults to 512.
 * One-loop EFT model in ``Model`` and ``VegaInterface`` (experimental, development of the
   EFT full-shape analysis): a correlation with ``power-spectrum = eft1loop`` uses
   ``EFTPowerSpectrum`` (eftkernels) on Gauss-Legendre mu nodes, the stacked transform, the

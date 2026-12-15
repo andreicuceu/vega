@@ -38,9 +38,11 @@ LOS_PROJECTION_AMPLITUDE = 0.05
 DATA_SIGMA = 2e-4
 NOISE_SEED = 20261214
 
-# Regulator of the EFT and standard models (provisional values of Phase 2)
+# Regulator of the EFT and standard models: s = 0.5 Mpc/h, n = 2 in the standard model's
+# parametrization exp(-s^2 k^n / 2), i.e. the half-power wavenumber below for the EFT model
 DAMPING_SCALE = 0.5
 DAMPING_POWER = 2
+REGULATOR_K_HALF = (2 * np.log(2) / DAMPING_SCALE**2) ** (1 / DAMPING_POWER)
 
 CORRELATIONS = {
     "lyaxlya": {
@@ -302,8 +304,8 @@ def write_eft_configs(
         "power-spectrum": "eft1loop",
         "z evol LYA": "bias_vs_z_std",
         "z evol QSO": "bias_vs_z_std",
-        "pk-damping-scale": DAMPING_SCALE,
-        "pk-damping-power": DAMPING_POWER,
+        "eft-regulator-k-half": repr(float(REGULATOR_K_HALF)),
+        "eft-regulator-power": DAMPING_POWER,
     }
     model_section.update(model_options or {})
 

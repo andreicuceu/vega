@@ -17,15 +17,17 @@ from vega.eft_power_spectrum import (  # noqa: E402
     EFTPowerSpectrum,
     check_eft_model_options,
     gauss_legendre_mu_nodes,
+    half_power_regulator,
     uses_eft_power_spectrum,
 )
 
 LYA = {"name": "LYA", "type": "continuous"}
 QSO = {"name": "QSO", "type": "discrete"}
 
-# Regulator and binning of the test configurations (Mpc/h)
-DAMPING_SCALE = 0.5
-DAMPING_POWER = 2
+# Regulator (half-power wavenumber in h/Mpc, equivalent to s = 0.5 Mpc/h with n = 2 in the
+# standard model's parametrization) and bin size (Mpc/h) of the test configurations
+REGULATOR_POWER = 2
+REGULATOR_K_HALF = np.sqrt(2 * np.log(2)) / 0.5
 BIN_SIZE = 4.0
 
 # Sampled (f, sigma8 ratio) away from the fiducial values, and EFT coefficients
@@ -71,8 +73,8 @@ def make_model_config(**options):
     config.optionxform = str
     section = {
         "power-spectrum": "eft1loop",
-        "pk-damping-scale": str(DAMPING_SCALE),
-        "pk-damping-power": str(DAMPING_POWER),
+        "eft-regulator-k-half": repr(float(REGULATOR_K_HALF)),
+        "eft-regulator-power": str(REGULATOR_POWER),
         "bin_size_rp": str(BIN_SIZE),
         "bin_size_rt": str(BIN_SIZE),
     }
@@ -139,7 +141,7 @@ def reference_window(backend):
 
     binning = np.sin(k_par * BIN_SIZE / 2) / (k_par * BIN_SIZE / 2)
     binning *= np.sin(k_perp * BIN_SIZE / 2) / (k_perp * BIN_SIZE / 2)
-    regulator = np.exp(-(DAMPING_SCALE**2) * k_grid**DAMPING_POWER / 2)
+    regulator = np.exp(-np.log(2) * (k_grid / REGULATOR_K_HALF) ** REGULATOR_POWER)
     in_fftlog_range = (k_grid >= 5e-5 * (1 - 1e-10)) & (k_grid <= 100.0)
     return binning * regulator * in_fftlog_range
 
@@ -492,14 +494,32 @@ def test_qso_convention_errors(backends):
 
 def test_regulator_required():
     config = make_model_config()
-    del config["pk-damping-scale"]
+    del config["eft-regulator-k-half"]
     with pytest.raises(ValueError, match="regulator"):
         EFTPowerSpectrum(config, LYA, LYA, np.logspace(-4, 2, 64))
 
     config = make_model_config()
-    del config["pk-damping-power"]
+    del config["eft-regulator-power"]
     with pytest.raises(ValueError, match="regulator"):
         EFTPowerSpectrum(config, LYA, LYA, np.logspace(-4, 2, 64))
+
+    # The standard model's parametrization is refused with the EFT model
+    config = make_model_config(pk_damping_scale=0.5)
+    with pytest.raises(ValueError, match="eft-regulator-k-half"):
+        EFTPowerSpectrum(config, LYA, LYA, np.logspace(-4, 2, 64))
+
+
+@pytest.mark.parametrize("scale, power", [(0.5, 2), (0.25, 4), (0.1, 6)])
+def test_half_power_regulator_matches_standard_damping(scale, power):
+    """k_1/2 = (2 ln 2 / s^2)^(1/n) reproduces exp(-s^2 k^n / 2) and halves P at k_1/2."""
+    k_grid = np.logspace(-3, 2, 200)
+    k_half = (2 * np.log(2) / scale**2) ** (1 / power)
+
+    regulator = half_power_regulator(k_grid, k_half, power)
+    standard_damping = np.exp(-(scale**2) * k_grid**power / 2)
+
+    np.testing.assert_allclose(regulator, standard_damping, rtol=1e-12, atol=1e-300)
+    assert half_power_regulator(k_half, k_half, power) == pytest.approx(0.5, rel=1e-14)
 
 
 @pytest.mark.parametrize(

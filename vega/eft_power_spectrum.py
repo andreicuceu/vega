@@ -23,17 +23,24 @@ Option                         Default    Meaning
 ``eft-tree-only``              False      IR-resummed tree spectrum only (tests)
 ``eft-no-ir-resummation``      False      Switch off the IR resummation (tests)
 ``eft-k-max``                  100.0      Upper k cut in h/Mpc, at most the FFTLog k_max
-``pk-damping-scale``           required   Regulator scale s, P -> P exp(-s^2 k^n / 2)
-``pk-damping-power``           required   Regulator power n
+``eft-regulator-k-half``       required   Half-power wavenumber k_1/2 of the regulator,
+                                         P -> P exp[-ln 2 (k / k_1/2)^n], in h/Mpc
+``eft-regulator-power``        required   Regulator power n (> 0)
 ``model binning``              True       Apply the binning window G(k)
 =============================  =========  ============================================
 
-The regulator has no default and must be set explicitly. The convergence study of the
-development plan (step 2.6, DR2 lyaxlya + lyaxqso) recommends s = 0.25 Mpc/h with n = 4:
-the damping factor is 1/2 at k = 2.2 h/Mpc and negligible at k <= 1 h/Mpc, and the
-distorted model in the fitted bins differs from the weakly regulated limit by
-Delta chi^2 = 3e-4. With n = 2 the cut must stay at s <= 0.5 Mpc/h; sharper regulators
-(n >= 6) with a half-power scale below about 2.3 h/Mpc ring in xi at r = 5-25 Mpc/h.
+The regulator has no default and must be set explicitly. It is parametrized by the
+wavenumber k_1/2 at which it equals 1/2, so that one parameter sets the cut for any power
+n. The standard model's ``pk-damping-scale``/``pk-damping-power`` (P exp(-s^2 k^n / 2),
+whose s is a length only for n = 2) are rejected with the EFT model; the equivalent
+half-power wavenumber is k_1/2 = (2 ln 2 / s^2)^(1/n).
+
+The convergence study of the development plan (step 2.6, DR2 lyaxlya + lyaxqso)
+recommends k_1/2 = 2.17 h/Mpc with n = 4 (s = 0.25 Mpc/h in the old parametrization):
+the regulator is negligible at k <= 1 h/Mpc, and the distorted model in the fitted bins
+differs from the weakly regulated limit by Delta chi^2 = 3e-4. With n = 2, k_1/2 must
+stay above about 2.4 h/Mpc (s <= 0.5 Mpc/h); sharper regulators (n >= 6) with
+k_1/2 below about 2.3 h/Mpc ring in xi at r = 5-25 Mpc/h.
 """
 
 import numpy as np
@@ -124,6 +131,31 @@ def check_eft_model_options(config):
         )
 
 
+def half_power_regulator(k_grid, k_half, power):
+    """High-k regulator of the EFT power spectrum, parametrized by its half-power wavenumber.
+
+    R(k) = exp[-ln 2 (k / k_1/2)^n], so that R(k_1/2) = 1/2 for any power n; larger n gives
+    a sharper cut at the same k_1/2. It equals the standard model's
+    exp(-s^2 k^n / 2) for k_1/2 = (2 ln 2 / s^2)^(1/n).
+
+    Parameters
+    ----------
+    k_grid : array_like
+        Wavenumbers in h/Mpc.
+    k_half : float
+        Half-power wavenumber k_1/2 in h/Mpc (> 0).
+    power : float
+        Power n of k in the exponent (> 0).
+
+    Returns
+    -------
+    ndarray
+        Dimensionless regulator, same shape as ``k_grid``.
+    """
+    scaled_wavenumber = np.asarray(k_grid, dtype=float) / k_half
+    return np.exp(-np.log(2.0) * scaled_wavenumber**power)
+
+
 def gauss_legendre_mu_nodes(num_mu):
     """Gauss-Legendre nodes and weights on 0 <= mu <= 1.
 
@@ -180,7 +212,7 @@ class EFTPowerSpectrum:
         ----------
         config : configparser.SectionProxy
             ``[model]`` section of the correlation config. Must contain
-            ``pk-damping-scale`` and ``pk-damping-power``, and, with model binning,
+            ``eft-regulator-k-half`` and ``eft-regulator-power``, and, with model binning,
             ``bin_size_rp`` and ``bin_size_rt`` (set by ``Model`` from the data), in Mpc/h.
         tracer1, tracer2 : dict
             Tracer configs with ``'name'`` and ``'type'`` (``'continuous'`` or
@@ -233,16 +265,25 @@ class EFTPowerSpectrum:
         if self.ell_max < 0 or self.ell_max % 2:
             raise ValueError(f"ell_max must be a non-negative even integer, got {self.ell_max}.")
 
-        # High-k regulator, required explicitly for the EFT model
-        if "pk-damping-scale" not in config or "pk-damping-power" not in config:
+        # High-k regulator, required explicitly for the EFT model and parametrized by
+        # its half-power wavenumber (the standard model's s is a length only for n = 2)
+        if "pk-damping-scale" in config or "pk-damping-power" in config:
+            raise ValueError(
+                "The eft1loop model is regulated with 'eft-regulator-k-half' (h/Mpc) and "
+                "'eft-regulator-power', not 'pk-damping-scale'/'pk-damping-power'. The "
+                "equivalent half-power wavenumber is k_1/2 = (2 ln 2 / s^2)^(1/n)."
+            )
+        if "eft-regulator-k-half" not in config or "eft-regulator-power" not in config:
             raise ValueError(
                 "The eft1loop model requires an explicit high-k regulator: set "
-                "'pk-damping-scale' (Mpc/h) and 'pk-damping-power' in [model]."
+                "'eft-regulator-k-half' (h/Mpc) and 'eft-regulator-power' in [model]."
             )
-        self.pk_damping_scale = config.getfloat("pk-damping-scale")
-        self.pk_damping_power = config.getint("pk-damping-power")
-        if not np.isfinite(self.pk_damping_scale) or self.pk_damping_scale < 0:
-            raise ValueError("pk-damping-scale must be finite and non-negative.")
+        self.regulator_k_half = config.getfloat("eft-regulator-k-half")
+        self.regulator_power = config.getfloat("eft-regulator-power")
+        if not np.isfinite(self.regulator_k_half) or self.regulator_k_half <= 0:
+            raise ValueError("eft-regulator-k-half must be finite and positive.")
+        if not np.isfinite(self.regulator_power) or self.regulator_power <= 0:
+            raise ValueError("eft-regulator-power must be finite and positive.")
 
         self.k_max_cut = config.getfloat("eft-k-max", 100.0)
 
@@ -391,8 +432,8 @@ class EFTPowerSpectrum:
                 f"eft-k-max = {self.k_max_cut} h/Mpc exceeds the FFTLog k_max = {k_fft[-1]:.6g}."
             )
         self._k_cut_mask = (self.k_grid >= k_fft[0] * (1 - 1e-10)) & (self.k_grid <= self.k_max_cut)
-        self._regulator = utils.compute_kn_smoothing(
-            self.pk_damping_scale, self.k_grid, n=self.pk_damping_power
+        self._regulator = half_power_regulator(
+            self.k_grid, self.regulator_k_half, self.regulator_power
         )
         self._window = None
 

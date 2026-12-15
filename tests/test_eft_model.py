@@ -522,7 +522,12 @@ def kaiser_interfaces(config_dir, data_paths, eft_options=None, standard_options
         config_dir,
         data_paths,
         "kaiser_standard",
-        model_options={"power-spectrum": "standard"} | (standard_options or {}),
+        model_options={
+            "power-spectrum": "standard",
+            "pk-damping-scale": eft_cases.DAMPING_SCALE,
+            "pk-damping-power": eft_cases.DAMPING_POWER,
+        }
+        | (standard_options or {}),
         parameters=parameters,
     )
     return eft, standard
