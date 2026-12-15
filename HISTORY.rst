@@ -49,6 +49,12 @@ History
   at z_fid; with ``use_template_growth_rate`` and EFT correlations, ``growth_rate`` is this
   f at z_eff. New template ``Planck18/Planck18_z_2.33_eftkernels.fits`` (eftkernels, k from
   1e-5 to 1152.5 h/Mpc, columns PK, PKSB, PKNW, PKSBR).
+* In runs with one-loop EFT correlations, ``no-wiggle-column`` of ``[fiducial]`` defaults
+  to ``PKNW`` (the no-wiggle spectrum of the eftkernels templates); other runs keep
+  ``PKSB``. Added the eftkernels templates of the AbacusSummit c000 cosmology:
+  ``Abacus-Colore-2LPT/Abacus-Colore-2LPT_eftkernels.fits`` (z = 2.33, for the 2LPT mocks)
+  and ``AbacusSummit/AbacusSummit_z_2.5_eftkernels.fits`` (z = 2.5, for the AbacusSummit
+  mocks), both from 1e-5 to 1152.5 h/Mpc with the columns PK, PKSB, PKNW and PKSBR.
 
 1.8.1 (2026-11-25)
 ------------------

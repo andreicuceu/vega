@@ -95,7 +95,8 @@ class LinearCosmology:
         Linear matter power spectrum at ``z_fid``, in (Mpc/h)^3 (FITS column ``PK``).
     pk_no_wiggle : ndarray, shape (n_k,)
         No-wiggle (smooth) linear power spectrum at ``z_fid``, in (Mpc/h)^3 (FITS column
-        selected with ``no-wiggle-column`` in ``[fiducial]``, by default ``PKSB``).
+        selected with ``no-wiggle-column`` in ``[fiducial]``, by default ``PKNW`` in runs
+        with one-loop EFT correlations and ``PKSB`` otherwise).
     z_fid : float
         Redshift of the template (FITS keyword ``ZREF``).
     Omega_m : float or None, optional
