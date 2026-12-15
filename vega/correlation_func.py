@@ -4,6 +4,7 @@ from scipy.interpolate import interp1d
 from scipy.special import expn
 
 from . import redshift_weights, utils
+from .linear_cosmology import get_linear_cosmology
 
 
 class CorrelationFunction:
@@ -29,6 +30,7 @@ class CorrelationFunction:
         metal_corr=False,
         full_config=None,
         use_catalog_bias_evolution=False,
+        growth_normalization_redshift=None,
     ):
         """
 
@@ -54,6 +56,11 @@ class CorrelationFunction:
             Full component config (for metal-matrix weight options)
         use_catalog_bias_evolution : bool, optional
             If True, average bias evolution over tracer weight catalogs
+        growth_normalization_redshift : float, optional
+            Redshift z_norm at which the per-bin growth scaling D^2(z) / D^2(z_norm) is
+            normalized, i.e. the redshift of the input P(k). By default None, the redshift
+            of the fiducial template (z_fid). A P(k) computed at z_eff (one-loop EFT
+            backend) needs z_norm = z_eff. See :meth:`set_growth_normalization`.
         """
         self._config = config
         self._full_config = full_config
@@ -94,17 +101,19 @@ class CorrelationFunction:
         elif tracer2["type"] == "discrete" and tracer1["type"] != "discrete":
             self._delta_rp_name = "drp_" + tracer2["name"]
 
-        # Precompute growth
-        self._z_fid = fiducial["z_fiducial"]
-        self._Omega_m = fiducial.get("Omega_m", None)
-        self._Omega_de = fiducial.get("Omega_de", None)
+        # Growth and data-template correction, derived from the fiducial linear cosmology
         if config.getboolean("old_growth_func", False):
             raise ValueError(
                 "The option 'old_growth_func' has been removed. The growth factor is now always "
                 "computed with utils.growth_function (or the Einstein-de Sitter solution if the "
                 "fiducial has no Omega_de). Remove 'old_growth_func' from the config."
             )
-        self.xi_growth = self.compute_growth(self._z, self._z_fid, self._Omega_m, self._Omega_de)
+        self._growth_normalization_redshift = growth_normalization_redshift
+        self._cosmo = cosmo
+        self._apply_data_template_correction = self._config.getboolean(
+            "apply-data-template-correction", False
+        )
+        self.set_linear_cosmology(get_linear_cosmology(fiducial))
 
         # Check for QSO radiation modeling and check if it is QSOxLYA
         # Does this work for the QSO auto as well?
@@ -149,16 +158,69 @@ class CorrelationFunction:
         # them to evaluate the QSO radiation template at the same parameters.
         self.rescaled_coordinates = None
 
-        apply_data_template_correction = self._config.getboolean(
-            "apply-data-template-correction", False
+    def set_linear_cosmology(self, linear_cosmology):
+        """Rebuild the quantities derived from the fiducial linear cosmology.
+
+        Sets the template redshift and background (``_z_fid``, ``_Omega_m``, ``_Omega_de``),
+        the per-bin growth scaling ``xi_growth`` = D^2(z) / D^2(z_norm) and, if
+        ``apply-data-template-correction`` is set, the data-template AP correction
+        (``_ap_dt``, ``_at_dt``) from the fiducial D_M and D_H. Called at initialization and
+        by ``VegaInterface.set_linear_cosmology``.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            The fiducial linear cosmology.
+        """
+        self._linear_cosmology = linear_cosmology
+        self._z_fid = linear_cosmology.z_fid
+        self._Omega_m = linear_cosmology.Omega_m
+        self._Omega_de = linear_cosmology.Omega_de
+
+        self.xi_growth = self.compute_growth(
+            self._z, self.growth_normalization_redshift, self._Omega_m, self._Omega_de
         )
-        if apply_data_template_correction:
-            if cosmo is not None:
+
+        self._ap_dt = 1
+        self._at_dt = 1
+        if self._apply_data_template_correction:
+            if self._cosmo is not None:
                 # Compute additional scaling for differences
                 # between catalogue and template cosmology
-                self._compute_data_template_correction(cosmo)
+                self._compute_data_template_correction(self._cosmo)
             else:
                 print("Unable to check consistency of cosmology used to compute data")
+
+    @property
+    def growth_normalization_redshift(self):
+        """float: redshift z_norm of the growth scaling D^2(z) / D^2(z_norm).
+
+        z_fid of the fiducial template unless set with :meth:`set_growth_normalization`.
+        """
+        if self._growth_normalization_redshift is None:
+            return self._z_fid
+        return self._growth_normalization_redshift
+
+    def set_growth_normalization(self, redshift=None):
+        """Set the redshift at which the per-bin growth scaling is normalized.
+
+        The correlation function of each bin is multiplied by D^2(z) / D^2(z_norm), which
+        rescales the input P(k), computed at z_norm, to the redshift z of the bin. The
+        default z_norm is the template redshift z_fid, appropriate for models built on the
+        template P(k) (Kaiser, Arinyo). Models whose P(k) is computed at the effective
+        redshift, such as the one-loop EFT backend, which takes its inputs from
+        ``LinearCosmology.at_redshift(z_eff)``, must set z_norm = z_eff.
+
+        Parameters
+        ----------
+        redshift : float, optional
+            Normalization redshift z_norm. By default None, which restores z_fid (and
+            follows later changes of the linear cosmology).
+        """
+        self._growth_normalization_redshift = redshift
+        self.xi_growth = self.compute_growth(
+            self._z, self.growth_normalization_redshift, self._Omega_m, self._Omega_de
+        )
 
     def compute(self, pk, pk_lin, PktoXi_obj, params):
         """Compute correlation function for input P(k).
@@ -253,8 +315,14 @@ class CorrelationFunction:
         between catalogue cosmology (normally picca) and template cosmology"""
 
         # Calculate shifts given the fiducial and catalogue cosmology
-        self._at_dt = self._fiducial["DM"] / cosmo.get_dist_m(self._z_fid)
-        self._ap_dt = self._fiducial["DH"] / cosmo.get_dist_hubble(self._z_fid)
+        fiducial_DM = self._linear_cosmology.DM
+        fiducial_DH = self._linear_cosmology.DH
+        if fiducial_DM is None or fiducial_DH is None:
+            raise ValueError(
+                "apply-data-template-correction needs DM and DH of the fiducial template."
+            )
+        self._at_dt = fiducial_DM / cosmo.get_dist_m(self._z_fid)
+        self._ap_dt = fiducial_DH / cosmo.get_dist_hubble(self._z_fid)
 
         _lim = 0.01
         if abs(1 - self._ap_dt) > _lim or abs(1 - self._at_dt) > _lim:
@@ -528,8 +596,10 @@ class CorrelationFunction:
         """Compute the squared growth factor applied to the correlation function.
 
         Returns D^2(z) / D^2(z_fid), the ratio of the squared linear growth factors,
-        which rescales the correlation function from the fiducial redshift to each
-        redshift of the grid. The growth factor D is computed with
+        which rescales the correlation function from the normalization redshift
+        (``z_fid`` argument; by default the growth normalization redshift, z_fid of the
+        template unless changed with :meth:`set_growth_normalization`) to each redshift of
+        the grid. The growth factor D is computed with
         :func:`vega.utils.growth_function` (eq. 7.77 from S. Dodelson's Modern
         Cosmology book), or is the Einstein-de Sitter solution D ~ 1 / (1 + z) if
         there is no dark energy.
@@ -540,7 +610,7 @@ class CorrelationFunction:
             Redshifts at which the growth is evaluated, by default the stored
             redshift grid.
         z_fid : float, optional
-            Fiducial redshift of the normalization, by default the stored value.
+            Redshift of the normalization, by default the growth normalization redshift.
         Omega_m : float, optional
             Matter density parameter at z = 0, by default the stored value.
         Omega_de : float, optional
@@ -556,7 +626,7 @@ class CorrelationFunction:
         if z_grid is None:
             z_grid = self._z
         if z_fid is None:
-            z_fid = self._z_fid
+            z_fid = self.growth_normalization_redshift
         if Omega_m is None:
             Omega_m = self._Omega_m
         if Omega_de is None:

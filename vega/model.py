@@ -129,6 +129,25 @@ class Model:
         self.linear_parameters = set()
         self.linear_templates = {}
 
+    def set_linear_cosmology(self, linear_cosmology):
+        """Rebuild the quantities derived from the fiducial linear cosmology.
+
+        Propagates the cosmology to the core power spectrum (Arinyo P_lin(z_eff)), the core
+        correlation function (growth scaling, data-template correction) and the metals
+        (fiducial growth rate, metal P(k) and correlation functions, fast-metal caches).
+        Called by ``VegaInterface.set_linear_cosmology``, which also updates the fiducial
+        dictionary read by this model at every evaluation.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            The fiducial linear cosmology. Its k grid must be the one of the model.
+        """
+        self.Pk_core.set_linear_cosmology(linear_cosmology)
+        self.Xi_core.set_linear_cosmology(linear_cosmology)
+        if self.metals is not None:
+            self.metals.set_linear_cosmology(linear_cosmology)
+
     def _compute_model(self, pars, pk_input, component="smooth", xi_metals=None):
         """Compute a model correlation function given the input pars
         and a fiducial linear power spectrum.
