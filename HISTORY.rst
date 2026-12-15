@@ -60,6 +60,21 @@ History
   (k from 1e-5 to 1e3 h/Mpc, tilt -1.9, power-law extension of the input; validated
   against a direct quadrature of every loop column); ``legacy`` reproduces the loops of
   earlier versions. The EFT backend tests read the FFTLog k range from the model.
+* Analytic marginalization of the linear one-loop EFT coefficients: the EFT
+  coefficients with an additive template (Lya cubic biases, counterterms of both tracers,
+  bGamma3_QSO, cx) can be listed in ``[analytic marginalization]``; their templates are
+  rebuilt at every evaluation from the batched EFT stack and distorted together with the
+  core; any subset may be sampled instead. New defaults with ``eft1loop``:
+  ``eft-stochastic-terms = False`` and ``eft-lya-bgamma3 = False`` (bGamma3 of the forest
+  fixed to zero, exact by the cubic-bias identity of eftkernels >= 0.5.1, now required).
+  New ``[control]`` options ``marginalization-log-det`` (marginal or profile objective)
+  and ``migrad-max-restarts`` (MIGRAD + HESSE restarts until the minimum is valid); both
+  are on by default only in runs with EFT correlations, so that other runs are unchanged
+  (fits minimize the chi2, samplers use the marginal likelihood, one MIGRAD run). Fit
+  outputs add the data chi2, the prior chi2 of the linear and sampled parameters,
+  log det F, the effective number of linear coefficients and the best-fit linear
+  coefficients with errors (``BESTFIT`` header cards and ``MARGCOEFF`` table). The EFT
+  code uses the scale-parameter terminology (``uses_full_eft_scaling``).
 
 1.8.1 (2026-11-25)
 ------------------
