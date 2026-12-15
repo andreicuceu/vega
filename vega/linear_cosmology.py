@@ -59,7 +59,10 @@ class LinearPowerAtRedshift:
     growth_factor_ratio : float
         D(z) / D(z_fid), with the growth factor of :func:`vega.utils.growth_function`.
     growth_rate : float or None
-        Linear growth rate f(z) = dlnD/dlna, or None if the fiducial f is not known.
+        Fiducial linear growth rate at ``z``, anchored to the template:
+        f_fid(z) = f_fid(z_fid) f_V(z) / f_V(z_fid), with f_V = dlnD/dlna of Vega's growth
+        function (:meth:`LinearCosmology.template_growth_rate_at`). It equals the template
+        f (``F_ZREF``) at z = z_fid. None if the fiducial f is not known.
     sigma8 : float or None
         sigma8(z), or None if the fiducial sigma8 is not known.
     rd_mpc_h : float or None
@@ -220,6 +223,35 @@ class LinearCosmology:
 
         return float(dlnE_dlna + integral_term)
 
+    def template_growth_rate_at(self, z):
+        """Fiducial growth rate at redshift z, anchored to the template growth rate.
+
+        The template f (``growth_rate``, e.g. ``F_ZREF`` = fsigma8 / sigma8 from CAMB, with
+        massive neutrinos) is carried to z with the redshift dependence of the growth rate
+        f_V of Vega's growth function (:meth:`growth_rate_at`):
+
+            f_fid(z) = f_fid(z_fid) f_V(z) / f_V(z_fid).
+
+        It therefore equals the template f exactly at z = z_fid, whereas f_V(z_fid) differs
+        from it at the 1e-3 level. This is the fiducial f of the models evaluated at z_eff
+        (one-loop EFT backend, and ``growth_rate`` with ``use_template_growth_rate``).
+
+        Parameters
+        ----------
+        z : float
+            Redshift.
+
+        Returns
+        -------
+        float or None
+            Dimensionless fiducial growth rate at z, or None if ``growth_rate`` is not set.
+        """
+        if self.growth_rate is None:
+            return None
+        if z == self.z_fid:
+            return float(self.growth_rate)
+        return float(self.growth_rate * self.growth_rate_at(z) / self.growth_rate_at(self.z_fid))
+
     def sigma8_at(self, z):
         """Rescale the fiducial sigma8 to redshift z with the growth factor.
 
@@ -261,10 +293,10 @@ class LinearCosmology:
         """Compute the linear-theory inputs of a model evaluated at redshift z.
 
         P_lin and P_nw are rescaled by [D(z) / D(z_fid)]^2 and sigma8 by D(z) / D(z_fid)
-        with Vega's growth function, and f(z) is the growth rate of the same growth
-        function (:meth:`growth_rate_at`). The fiducial f (``growth_rate``, e.g. from a
-        Boltzmann code) is not used for f(z), except to signal that it is known: if it is
-        None, the returned growth rate is None as well.
+        with Vega's growth function. The growth rate is the fiducial f anchored to the
+        template (:meth:`template_growth_rate_at`): the template f at z_fid, carried to z
+        with the z dependence of Vega's growth rate f_V. It is None if the fiducial f is
+        not known. The unanchored f_V(z) is available from :meth:`growth_rate_at`.
 
         Parameters
         ----------
@@ -279,17 +311,13 @@ class LinearCosmology:
         growth_ratio = float(self.growth_factor_ratio(z))
         power_ratio = growth_ratio**2
 
-        growth_rate = None
-        if self.growth_rate is not None:
-            growth_rate = self.growth_rate_at(z)
-
         return LinearPowerAtRedshift(
             z=float(z),
             k=self.k,
             pk_linear=self.pk_linear * power_ratio,
             pk_no_wiggle=self.pk_no_wiggle * power_ratio,
             growth_factor_ratio=growth_ratio,
-            growth_rate=growth_rate,
+            growth_rate=self.template_growth_rate_at(z),
             sigma8=self.sigma8_at(z),
             rd_mpc_h=self.rd_mpc_h,
         )
