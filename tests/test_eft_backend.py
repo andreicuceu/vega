@@ -85,7 +85,7 @@ def make_model_config(**options):
 
 @pytest.fixture(scope="module")
 def fiducial():
-    """Bundled eftkernels Planck18 template (k from 5e-5 to 1e3 h/Mpc, 1024 points)."""
+    """Default bundled eftkernels Planck18 template (eftkernels >= 0.5: 1e-5 to 1152.5 h/Mpc)."""
     template = eftkernels.read_template()
     return {
         "k": np.asarray(template["k"], dtype=float),
@@ -127,7 +127,7 @@ def backends(fiducial):
 
 
 def reference_window(backend):
-    """Window G(k, mu) x exp(-s^2 k^n / 2) x cut, written out independently.
+    """Window G(k, mu) x exp[-ln 2 (k / k_1/2)^n] x cut, written out independently.
 
     Returns
     -------
@@ -142,7 +142,9 @@ def reference_window(backend):
     binning = np.sin(k_par * BIN_SIZE / 2) / (k_par * BIN_SIZE / 2)
     binning *= np.sin(k_perp * BIN_SIZE / 2) / (k_perp * BIN_SIZE / 2)
     regulator = np.exp(-np.log(2) * (k_grid / REGULATOR_K_HALF) ** REGULATOR_POWER)
-    in_fftlog_range = (k_grid >= 5e-5 * (1 - 1e-10)) & (k_grid <= 100.0)
+    # Zero below the first FFTLog wavenumber of the eftkernels settings and above eft-k-max
+    k_fft = backend.eft_model.kfft
+    in_fftlog_range = (k_grid >= k_fft[0] * (1 - 1e-10)) & (k_grid <= backend.k_max_cut)
     return binning * regulator * in_fftlog_range
 
 
@@ -211,7 +213,8 @@ def test_backend_matches_direct_eftkernels(fiducial, backends, corr_name, compon
 def test_output_zero_outside_fftlog_range(backends):
     backend = backends["lyaxqso"]
     stack = backend.compute(EFT_PARAMETERS, "full", templates=True)
-    outside = (backend.k_grid < 5e-5 * (1 - 1e-10)) | (backend.k_grid > 100.0)
+    k_fft = backend.eft_model.kfft
+    outside = (backend.k_grid < k_fft[0] * (1 - 1e-10)) | (backend.k_grid > backend.k_max_cut)
     assert outside.any()
     assert np.all(stack[..., outside] == 0)
     assert np.all(np.isfinite(stack))
@@ -228,8 +231,9 @@ def test_configurable_k_cut_and_window_update(fiducial):
     window_params = backend.compute_window({"par binsize test": 2.0})
     assert not np.allclose(window_config, window_params)
 
+    k_fft_max = backend.eft_model.kfft[-1]
     with pytest.raises(ValueError, match="exceeds the FFTLog"):
-        prepare_backend(fiducial, LYA, LYA, eft_k_max=200.0)
+        prepare_backend(fiducial, LYA, LYA, eft_k_max=2 * k_fft_max)
 
 
 def test_prepare_linear_cosmology_replaces_cosmology(fiducial):

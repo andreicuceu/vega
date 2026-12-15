@@ -15,7 +15,9 @@ Option                         Default    Meaning
 =============================  =========  ============================================
 ``eft-num-mu``                 12         Gauss-Legendre nodes on 0 <= mu_k <= 1
 ``ell_max``                    8          Maximum even multipole of the transform
-``eft-nmax``                   512        FFTLog resolution of the loops (128/256/512)
+``eft-nmax``                   512        FFTLog resolution of the loops (128 to 2048)
+``eft-fftlog``                 default    FFTLog settings of the loops: ``default`` or
+                                         ``legacy`` (eftkernels < 0.5, see below)
 ``eft-k-nl``                   3.0        k_nl of the stochastic terms, in h/Mpc
 ``eft-cs6-term``               False      Include the mu^6 counterterm cs6
 ``eft-stochastic-terms``       True       Include Pshot, a0, a2, a4
@@ -28,6 +30,15 @@ Option                         Default    Meaning
 ``eft-regulator-power``        required   Regulator power n (> 0)
 ``model binning``              True       Apply the binning window G(k)
 =============================  =========  ============================================
+
+The FFTLog settings of the one-loop integrals are those of eftkernels.
+``eft-fftlog = default`` (eftkernels >= 0.5: k from 1e-5 to 1e3 h/Mpc, tilt -1.9, power-law
+extension of the input outside its range) agrees with a direct quadrature of every loop
+column to <= 2e-4 at k <= 4 h/Mpc (development plan step 2.9). ``legacy`` (5e-5 to 100
+h/Mpc, tilt -1.7) reproduces the loops of code versions <= v1.2; its P22 contact constants
+are wrong by up to 8e-3 at k <= 1 h/Mpc and 0.24 at 1-4 h/Mpc of the linear spectrum (a
+change of 4.4e-4 in the DR2 joint-A chi^2). The model is set to zero outside the FFTLog
+k range of the chosen settings.
 
 The regulator has no default and must be set explicitly. It is parametrized by the
 wavenumber k_1/2 at which it equals 1/2, so that one parameter sets the cut for any power
@@ -129,6 +140,34 @@ def check_eft_model_options(config):
             "The following [model] options are not implemented with "
             f"'power-spectrum = eft1loop' (Phase 2): {', '.join(enabled)}."
         )
+
+
+def fftlog_settings(name):
+    """FFTLog settings of the eftkernels one-loop integrals selected by ``eft-fftlog``.
+
+    Parameters
+    ----------
+    name : {'default', 'legacy'}
+        ``default``: the validated settings of eftkernels >= 0.5 (``DEFAULT_FFTLOG``);
+        ``legacy``: the settings of earlier versions (``LEGACY_FFTLOG``), to reproduce
+        results of code versions <= v1.2.
+
+    Returns
+    -------
+    eftkernels.FFTLogSettings
+        The selected settings.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not one of the two options.
+    """
+    from eftkernels import DEFAULT_FFTLOG, LEGACY_FFTLOG
+
+    settings = {"default": DEFAULT_FFTLOG, "legacy": LEGACY_FFTLOG}
+    if name not in settings:
+        raise ValueError(f"eft-fftlog must be 'default' or 'legacy', got {name!r}.")
+    return settings[name]
 
 
 def half_power_regulator(k_grid, k_half, power):
@@ -309,6 +348,7 @@ class EFTPowerSpectrum:
             add_stochastic_terms=config.getboolean("eft-stochastic-terms", True),
             add_cs6_term=config.getboolean("eft-cs6-term", False),
             nmax=config.getint("eft-nmax", 512),
+            fftlog=fftlog_settings(config.get("eft-fftlog", "default")),
         )
         self.eft_model.set_output_grid(self.k_grid, mu=self.mu_nodes)
 
@@ -401,8 +441,10 @@ class EFTPowerSpectrum:
         Parameters
         ----------
         k : 1D Array
-            Wavenumbers in h/Mpc, strictly increasing, covering the FFTLog range
-            5e-5 to 100 h/Mpc, shape (n_input,).
+            Wavenumbers in h/Mpc, strictly increasing, shape (n_input,). With the
+            default FFTLog settings (1e-5 to 1e3 h/Mpc) a power-law continuation
+            covers the range outside the input, which must then be a power law in
+            its outermost decades; the legacy settings need 5e-5 to 100 h/Mpc.
         pk_linear : 1D Array
             Positive linear power spectrum at z_eff, in (Mpc/h)^3, shape (n_input,).
         pk_no_wiggle : 1D Array

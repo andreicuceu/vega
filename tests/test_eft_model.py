@@ -482,6 +482,42 @@ def test_unsupported_configurations(config_dir, data_paths, single_interface):
         )
 
 
+def test_fftlog_settings_option(config_dir, data_paths, single_interface):
+    """eft-fftlog selects the eftkernels FFTLog settings; legacy stays close to default."""
+    from eftkernels import DEFAULT_FFTLOG, LEGACY_FFTLOG
+
+    for model in single_interface.models.values():
+        assert model.Pk_core.eft_model.fftlog == DEFAULT_FFTLOG
+
+    legacy = build_interface(
+        config_dir,
+        data_paths,
+        "legacy_fftlog",
+        dilations="single",
+        model_options={"eft-fftlog": "legacy"},
+    )
+    for model in legacy.models.values():
+        assert model.Pk_core.eft_model.fftlog == LEGACY_FFTLOG
+
+    # The two settings differ in the loop contact constants and at k >~ 1 h/Mpc, which the
+    # regulator suppresses: small, non-zero changes of the correlation function
+    params = single_interface._get_lcl_prms()
+    model_default = single_interface.compute_model(dict(params), run_init=False)
+    model_legacy = legacy.compute_model(dict(params), run_init=False)
+    for name in ("lyaxlya", "lyaxqso"):
+        difference = relative_difference(model_legacy[name], model_default[name])
+        assert 0 < difference < 1e-2
+
+    with pytest.raises(ValueError, match="eft-fftlog"):
+        build_interface(
+            config_dir,
+            data_paths,
+            "bad_fftlog",
+            correlations=("lyaxlya",),
+            model_options={"eft-fftlog": "fast"},
+        )
+
+
 def test_correlation_level_errors():
     """Metals, multipoles, (r, mu) binning and model_pk are refused by Model (Phase 2).
 
