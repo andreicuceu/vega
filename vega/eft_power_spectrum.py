@@ -152,10 +152,21 @@ class EFTPowerSpectrum:
 
     The linear cosmology (P_lin, P_nw, f_fid, r_d at z_eff) is installed explicitly
     with :meth:`prepare_linear_cosmology` before the first evaluation, and can be
-    replaced at any time with the same method.
+    replaced at any time with the same method. Inside Vega it is installed from the
+    fiducial :class:`vega.linear_cosmology.LinearCosmology` with
+    :meth:`set_linear_cosmology`, called by ``Model.set_linear_cosmology``.
     """
 
-    def __init__(self, config, tracer1, tracer2, k_grid, dataset_name=None, rmu_binning=False):
+    def __init__(
+        self,
+        config,
+        tracer1,
+        tracer2,
+        k_grid,
+        dataset_name=None,
+        rmu_binning=False,
+        z_eff=None,
+    ):
         """Read the EFT options and build the eftkernels model (no cosmology yet).
 
         Parameters
@@ -175,6 +186,10 @@ class EFTPowerSpectrum:
             ``par binsize <name>`` and ``per binsize <name>``. Default is None.
         rmu_binning : bool, optional
             Whether the data are binned in (r, mu). Default is False.
+        z_eff : float, optional
+            Effective redshift of the correlation, at which the spectrum is evaluated
+            (redshift of the linear inputs installed by :meth:`set_linear_cosmology`).
+            Default is None; it is required only by :meth:`set_linear_cosmology`.
 
         Raises
         ------
@@ -198,6 +213,7 @@ class EFTPowerSpectrum:
 
         self._config = config
         self._name = dataset_name
+        self.z_eff = None if z_eff is None else float(z_eff)
         self.tracer1 = {"name": tracer1["name"], "type": tracer1["type"]}
         self.tracer2 = {"name": tracer2["name"], "type": tracer2["type"]}
         self.k_grid = np.asarray(k_grid, dtype=float)
@@ -258,7 +274,8 @@ class EFTPowerSpectrum:
             keys.append("cx")
         self._eft_keys = tuple(dict.fromkeys(keys))
 
-        # Filled by prepare_linear_cosmology
+        # Filled by prepare_linear_cosmology (and set_linear_cosmology)
+        self.fiducial_growth_rate = None
         self._ready = False
         self._workspace = None
         self.template_names = None  # dict: component -> tuple of template names
@@ -277,6 +294,54 @@ class EFTPowerSpectrum:
         for tracer in (self.tracer1, self.tracer2):
             if tracer["type"] not in ("continuous", "discrete"):
                 raise ValueError(f"Unknown tracer type {tracer['type']} for {tracer['name']}.")
+
+    def set_linear_cosmology(self, linear_cosmology):
+        """Install the fiducial linear cosmology of a Vega run at the effective redshift.
+
+        The linear inputs at z_eff are taken from ``linear_cosmology.at_redshift(z_eff)``:
+        P_lin and P_nw rescaled with Vega's growth factor, the fiducial growth rate
+        anchored to the template, f_fid(z_eff) = f_fid(z_fid) f_V(z_eff) / f_V(z_fid)
+        (equal to the template f when z_eff = z_fid), and r_d. They are passed to
+        :meth:`prepare_linear_cosmology`, which rebuilds the eftkernels loop templates,
+        growth decomposition and IR displacements. Called at the construction of the
+        model and by ``VegaInterface.set_linear_cosmology`` (through
+        ``Model.set_linear_cosmology``), the single entry point of the linear cosmology.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            Fiducial linear cosmology. It must carry the fiducial growth rate and the
+            sound horizon (template keywords ``F_ZREF`` and ``RDRAG``, or the
+            ``[fiducial]`` options ``growth-rate`` and ``rd-mpc-h``).
+
+        Raises
+        ------
+        ValueError
+            If ``z_eff`` was not given at construction, or if the fiducial growth rate or
+            the sound horizon is unknown.
+        """
+        if self.z_eff is None:
+            raise ValueError("EFTPowerSpectrum.set_linear_cosmology needs z_eff (constructor).")
+        if linear_cosmology.growth_rate is None:
+            raise ValueError(
+                "The eft1loop model needs the fiducial growth rate of the template: add F_ZREF "
+                "to the template header or set 'growth-rate' (f at the template redshift) in "
+                "[fiducial]."
+            )
+        if linear_cosmology.rd_mpc_h is None:
+            raise ValueError(
+                "The eft1loop model needs the sound horizon of the template: add RDRAG (and "
+                "H0) to the template header or set 'rd-mpc-h' (in Mpc/h) in [fiducial]."
+            )
+
+        linear_power = linear_cosmology.at_redshift(self.z_eff)
+        self.prepare_linear_cosmology(
+            linear_power.k,
+            linear_power.pk_linear,
+            linear_power.pk_no_wiggle,
+            linear_power.growth_rate,
+            linear_power.rd_mpc_h,
+        )
 
     def prepare_linear_cosmology(self, k, pk_linear, pk_no_wiggle, growth_rate, rd_mpc_h):
         """Install the linear cosmology at z_eff: loop templates and IR displacements.
@@ -308,6 +373,7 @@ class EFTPowerSpectrum:
             if ``eft-k-max`` exceeds the upper end of the FFTLog grid.
         """
         self.eft_model.update_fiducial(k, pk_linear, pk_no_wiggle, growth_rate, rd_mpc_h)
+        self.fiducial_growth_rate = float(growth_rate)
         if self._workspace is None:
             self._workspace = self.eft_model.workspace()
 

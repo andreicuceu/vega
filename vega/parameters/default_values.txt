@@ -79,3 +79,38 @@ amp_SiII(1260)_SiII(1260)       -1e-2        1e-2         1e-5
 amp_SiII(1260)_SiIII(1207)      -1e-2        1e-2         1e-5
 amp_SiIII(1207)_SiIII(1207)     -1e-2        1e-2         1e-5
 amp_CIV(eff)_CIV(eff)           -1e-2        1e-2         1e-5
+# One-loop EFT model (power-spectrum = eft1loop). sigma8_ratio = sigma8 / sigma8_fid.
+# The limits of the EFT coefficients are wide placeholders: give physically motivated
+# limits (and priors) in [sample] / [priors] for each analysis.
+sigma8_ratio                    0.5         1.5         0.01
+b2_LYA                          -10.0       10.0        0.01
+bG2_LYA                         -10.0       10.0        0.01
+bEta2_LYA                       -10.0       10.0        0.01
+bdeltaeta_LYA                   -10.0       10.0        0.01
+bKKPar_LYA                      -10.0       10.0        0.01
+bPi2Par_LYA                     -10.0       10.0        0.01
+bPi3Par_LYA                     -10.0       10.0        0.01
+bdeltaPi2Par_LYA                -10.0       10.0        0.01
+bKPi2Par_LYA                    -10.0       10.0        0.01
+bEtaPi2Par_LYA                  -10.0       10.0        0.01
+bGamma3_LYA                     -10.0       10.0        0.01
+Pshot_LYA                       -1e5        1e5         1.0
+a0_LYA                          -1e5        1e5         1.0
+a2_LYA                          -1e5        1e5         1.0
+a4_LYA                          -1e5        1e5         1.0
+cs_LYA                          -100.0      100.0       0.1
+cs2_LYA                         -100.0      100.0       0.1
+cs4_LYA                         -100.0      100.0       0.1
+cs6_LYA                         -100.0      100.0       0.1
+b2_QSO                          -10.0       10.0        0.01
+bG2_QSO                         -10.0       10.0        0.01
+bGamma3_QSO                     -10.0       10.0        0.01
+Pshot_QSO                       -1e5        1e5         1.0
+a0_QSO                          -1e5        1e5         1.0
+a2_QSO                          -1e5        1e5         1.0
+a4_QSO                          -1e5        1e5         1.0
+cs_QSO                          -100.0      100.0       0.1
+cs2_QSO                         -100.0      100.0       0.1
+cs4_QSO                         -100.0      100.0       0.1
+cs6_QSO                         -100.0      100.0       0.1
+cx                              -100.0      100.0       0.1

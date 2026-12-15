@@ -149,7 +149,18 @@ def test_growth_rate_at_z_fid_close_to_template(desi_cosmology):
     """
     growth_rate = desi_cosmology.growth_rate_at(desi_cosmology.z_fid)
     assert growth_rate == pytest.approx(desi_cosmology.growth_rate, rel=2e-3)
-    assert desi_cosmology.at_redshift(desi_cosmology.z_fid).growth_rate == growth_rate
+
+
+@pytest.mark.parametrize("z", [2.0, 2.33, 2.5, 3.2])
+def test_template_growth_rate_is_anchored_to_the_template(desi_cosmology, z):
+    """f_fid(z) = F_ZREF f_V(z) / f_V(z_fid): exactly F_ZREF at z_fid, f_V's z dependence."""
+    cosmo = desi_cosmology
+    expected = cosmo.growth_rate * cosmo.growth_rate_at(z) / cosmo.growth_rate_at(cosmo.z_fid)
+
+    assert cosmo.template_growth_rate_at(z) == pytest.approx(expected, rel=1e-14)
+    assert cosmo.at_redshift(z).growth_rate == cosmo.template_growth_rate_at(z)
+    if z == cosmo.z_fid:
+        assert cosmo.at_redshift(z).growth_rate == cosmo.growth_rate
 
 
 def test_einstein_de_sitter_rescaling(desi_cosmology):
@@ -159,7 +170,10 @@ def test_einstein_de_sitter_rescaling(desi_cosmology):
 
     expected_ratio = (1 + eds_cosmology.z_fid) / (1 + 2.5)
     assert rescaled.growth_factor_ratio == pytest.approx(expected_ratio, rel=1e-15)
-    assert rescaled.growth_rate == 1.0
+    assert eds_cosmology.growth_rate_at(2.5) == 1.0
+
+    # f_V = 1 at all z, so the anchored fiducial f is the template one
+    assert rescaled.growth_rate == eds_cosmology.growth_rate
 
 
 def test_unknown_optional_quantities_stay_unknown(desi_cosmology):

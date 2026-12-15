@@ -1,12 +1,46 @@
 import numpy as np
 
-from . import broadband_poly, metals, pktoxi, power_spectrum
+from . import broadband_poly, eft_power_spectrum, metals, pktoxi, power_spectrum
 from . import correlation_func as corr_func
+from .linear_cosmology import get_linear_cosmology
+
+
+def uses_single_eft_dilation(scale_params):
+    """Whether the peak and smooth components share one set of dilations.
+
+    This is the case when ``ScaleParameters.get_ap_at`` returns the same (ap, at) for the
+    peak (``params['peak'] = True``) and smooth components for any parameter values, i.e.
+    ``full-shape = True`` with ``full-shape-alpha = True``: ``phi_full``, ``alpha_full``
+    (``phi_alpha``), ``ap_full``, ``at_full`` (``ap_at``) or ``aiso_full``,
+    ``epsilon_full`` (``aiso_epsilon``) for both components. With ``full-shape = True``
+    and ``full-shape-alpha = False`` (``phi_alpha`` only), ``phi_full`` is shared but the
+    peak uses ``alpha`` and the smooth component ``alpha_smooth``, so the components are
+    dilated separately.
+
+    Parameters
+    ----------
+    scale_params : vega.scale_parameters.ScaleParameters
+        Scale parameters of the run.
+
+    Returns
+    -------
+    bool
+        True if the full EFT spectrum can be transformed once with a single set of
+        dilations, False if the wiggle and smooth components need separate transforms.
+    """
+    return scale_params.full_shape and scale_params.full_shape_alpha
 
 
 class Model:
     """
     Class for computing Lyman-alpha forest correlation function models.
+
+    With ``power-spectrum = eft1loop`` in the ``[model]`` section, the core P(k, mu) is
+    the one-loop EFT spectrum of :class:`vega.eft_power_spectrum.EFTPowerSpectrum`,
+    propagated as a stack (core, and in Phase 3 the additive templates) through the
+    Gauss-Legendre multipole projection, the Hankel transform, the configuration-space
+    AP rescaling, the per-bin redshift evolution (normalized at z_eff) and the distortion
+    matrix (:meth:`compute_eft_xi_stack`, :meth:`distort_stack`).
     """
 
     def __init__(self, corr_item, fiducial, scale_params, data=None):
@@ -26,6 +60,7 @@ class Model:
         self._corr_item = corr_item
         self._model_pk = corr_item.model_pk
         self.fiducial = fiducial
+        self._use_eft = eft_power_spectrum.uses_eft_power_spectrum(corr_item.config["model"])
 
         assert corr_item.model_coordinates is not None
 
@@ -47,6 +82,9 @@ class Model:
             corr_item.config["model"]["bin_size_rp"] = str(corr_item.data_coordinates.rp_binsize)
             corr_item.config["model"]["bin_size_rt"] = str(corr_item.data_coordinates.rt_binsize)
 
+        if self._use_eft:
+            self._check_eft_configuration()
+
         self.save_components = fiducial.get("save-components", False)
         if self.save_components:
             self.pk = {"peak": {}, "smooth": {}, "full": {}}
@@ -63,26 +101,47 @@ class Model:
                 corr_item.dist_model_coordinates,
             )
 
-        # Initialize main Power Spectrum object
-        self.Pk_core = power_spectrum.PowerSpectrum(
-            corr_item.config["model"],
-            fiducial,
-            corr_item.tracer1,
-            corr_item.tracer2,
-            corr_item.name,
-            self._rmu_binning,
-        )
+        if self._use_eft:
+            # One-loop EFT P(k, mu) on Gauss-Legendre mu_k nodes and the fiducial (Hankel) k
+            # grid, transformed with the quadrature weights of those nodes
+            self.Pk_core = eft_power_spectrum.EFTPowerSpectrum(
+                corr_item.config["model"],
+                corr_item.tracer1,
+                corr_item.tracer2,
+                fiducial["k"],
+                corr_item.name,
+                self._rmu_binning,
+                z_eff=fiducial["z_eff"],
+            )
+            self.PktoXi = pktoxi.PktoXi(
+                fiducial["k"],
+                self.Pk_core.muk_grid,
+                corr_item.config["model"],
+                mu_weights=self.Pk_core.mu_weights,
+                ell_max=self.Pk_core.ell_max,
+            )
+            self._eft_single_dilation = uses_single_eft_dilation(scale_params)
+        else:
+            # Initialize main Power Spectrum object
+            self.Pk_core = power_spectrum.PowerSpectrum(
+                corr_item.config["model"],
+                fiducial,
+                corr_item.tracer1,
+                corr_item.tracer2,
+                corr_item.name,
+                self._rmu_binning,
+            )
 
-        # if self._rmu_binning and self.Pk_core.use_Gk:
-        #     dmu_smooth_xiell = corr_item.data_coordinates.mu_binsize
-        # else:
-        # Turn off mu smoothing as I think it is included in Legendre decomp.
-        dmu_smooth_xiell = 0
+            # if self._rmu_binning and self.Pk_core.use_Gk:
+            #     dmu_smooth_xiell = corr_item.data_coordinates.mu_binsize
+            # else:
+            # Turn off mu smoothing as I think it is included in Legendre decomp.
+            dmu_smooth_xiell = 0
 
-        # Initialize the Pk to Xi transform
-        self.PktoXi = pktoxi.PktoXi.init_from_Pk(
-            self.Pk_core, corr_item.config["model"], dmu_smooth_xiell=dmu_smooth_xiell
-        )
+            # Initialize the Pk to Xi transform
+            self.PktoXi = pktoxi.PktoXi.init_from_Pk(
+                self.Pk_core, corr_item.config["model"], dmu_smooth_xiell=dmu_smooth_xiell
+            )
 
         # Initialize main Correlation function object
         involves_qso = (
@@ -102,7 +161,13 @@ class Model:
             cosmo=corr_item.cosmo,
             full_config=corr_item.config,
             use_catalog_bias_evolution=use_catalog_bias,
+            # The EFT P(k) is computed at z_eff, so the growth scaling is normalized there
+            growth_normalization_redshift=fiducial["z_eff"] if self._use_eft else None,
         )
+
+        # Linear cosmology of the EFT model at z_eff: loop templates and IR displacements
+        if self._use_eft:
+            self.Pk_core.set_linear_cosmology(get_linear_cosmology(fiducial))
 
         # Propagate calculated pivots to the correlation item for output
         if self.Xi_core.z_eff_LYA is not None:
@@ -132,9 +197,11 @@ class Model:
     def set_linear_cosmology(self, linear_cosmology):
         """Rebuild the quantities derived from the fiducial linear cosmology.
 
-        Propagates the cosmology to the core power spectrum (Arinyo P_lin(z_eff)), the core
-        correlation function (growth scaling, data-template correction) and the metals
-        (fiducial growth rate, metal P(k) and correlation functions, fast-metal caches).
+        Propagates the cosmology to the core power spectrum (Arinyo P_lin(z_eff), or for
+        ``power-spectrum = eft1loop`` the EFT loop templates, growth decomposition and IR
+        displacements at z_eff), the core correlation function (growth scaling,
+        data-template correction) and the metals (fiducial growth rate, metal P(k) and
+        correlation functions, fast-metal caches).
         Called by ``VegaInterface.set_linear_cosmology``, which also updates the fiducial
         dictionary read by this model at every evaluation.
 
@@ -261,7 +328,15 @@ class Model:
         -------
         1D Array
             Full correlation function
+
+        Notes
+        -----
+        With ``power-spectrum = eft1loop`` the input spectra are not used: the EFT model
+        uses the linear cosmology installed with :meth:`set_linear_cosmology` (see
+        :meth:`compute_eft`).
         """
+        if self._use_eft:
+            return self.compute_eft(pars)
 
         pars["peak"] = True
         xi_peak = self._compute_model(pars, pk_full - pk_smooth, "peak")
@@ -292,7 +367,20 @@ class Model:
         -------
         1D Array
             Full correlation function
+
+        Raises
+        ------
+        NotImplementedError
+            For ``power-spectrum = eft1loop``, which takes its linear power spectrum from
+            the installed linear cosmology (``VegaInterface.set_linear_cosmology``).
         """
+        if self._use_eft:
+            raise NotImplementedError(
+                "A direct input power spectrum (direct_pk) is not supported with "
+                "'power-spectrum = eft1loop'. Install a different linear cosmology with "
+                "VegaInterface.set_linear_cosmology instead."
+            )
+
         pars["peak"] = False
         self._reset_linear_templates()
         xi_full = self._compute_model(pars, pk_full, "full")
@@ -320,6 +408,11 @@ class Model:
         2D Array
             Full 2D correlation function
         """
+        if self._use_eft:
+            raise NotImplementedError(
+                "compute_from_input_pk_model is not supported with 'power-spectrum = eft1loop'."
+            )
+
         assert pk_model.shape[1] == k_grid.size, "Mismatch between pk_model and k_grid sizes"
         assert pk_model.shape[0] == muk_grid.size, "Mismatch between pk_model and muk_grid sizes"
 
@@ -396,3 +489,232 @@ class Model:
                     unit_pars, self._corr_item.data_coordinates.rp_binsize
                 )
             )
+
+    # ------------------------------------------------------------------------------------
+    # One-loop EFT model (power-spectrum = eft1loop)
+    # ------------------------------------------------------------------------------------
+
+    def _check_eft_configuration(self):
+        """Reject correlation and run settings not implemented with the EFT model.
+
+        The options of the ``[model]`` section itself (contaminants, nonlinear corrections
+        of the standard model, regulator) are checked by ``EFTPowerSpectrum``.
+
+        Raises
+        ------
+        NotImplementedError
+            For metals (Phase 4.2), multipole or direct-multipole data, (r, mu) binned
+            data, and ``model_pk = True``.
+        """
+        name = self._corr_item.name
+        problems = []
+        if self._corr_item.has_metals:
+            problems.append("metals ([metals] section)")
+        if self._is_multipoles:
+            problems.append("multipole or direct-multipole data")
+        if self._rmu_binning:
+            problems.append("(r, mu) binned data")
+        if self._model_pk:
+            problems.append("model_pk = True")
+
+        if problems:
+            raise NotImplementedError(
+                f"'{name}': the following are not implemented with "
+                f"'power-spectrum = eft1loop': {', '.join(problems)}."
+            )
+
+    def _wiggle_rows_in_smooth_stack(self, templates):
+        """Rows of the smooth stack matching the members of the wiggle stack.
+
+        The wiggle component has no stochastic templates, so its stack is a subset of the
+        smooth one; members are matched by name.
+
+        Parameters
+        ----------
+        templates : bool
+            Whether the stacks include the additive templates.
+
+        Returns
+        -------
+        1D Array of int
+            Index in the smooth stack of each member of the wiggle stack.
+        """
+        smooth_names = self.Pk_core.stack_names("smooth", templates)
+        wiggle_names = self.Pk_core.stack_names("wiggle", templates)
+        return np.array([smooth_names.index(name) for name in wiggle_names])
+
+    def compute_eft_xi_stack(self, pars, templates=False):
+        """Compute the undistorted EFT correlation-function stack on the full model grid.
+
+        The dilations follow ``ScaleParameters.get_ap_at``:
+
+        - one set of dilations for both components (:func:`uses_single_eft_dilation`,
+          e.g. ``full-shape = True`` with ``full-shape-alpha = True``): the full EFT
+          spectrum is transformed once at the smooth-component (``peak = False``)
+          dilations, which are then those of the peak as well. ``bao_amp`` must be 1.
+        - otherwise: the wiggle component at the peak dilations (``peak = True``, e.g.
+          ``phi``, ``alpha``) and the smooth component at the smooth dilations
+          (``peak = False``: ``phi_smooth``, ``alpha_smooth`` with ``smooth-scaling``, or
+          none), two transforms, xi = bao_amp xi_wiggle + xi_smooth.
+
+        The IR damping of the BAO is part of the eftkernels wiggle component; the
+        ``sigmaNL`` peak damping of the standard model is never applied. Every member of
+        the stack goes through the same linear operations, so with templates the result
+        is the stack of the core and of the unit-coefficient templates (captured here,
+        before the distortion matrix, for the analytic marginalization of Phase 3). With
+        separate dilations, the wiggle members are added to the smooth members of the
+        same name.
+
+        Parameters
+        ----------
+        pars : dict
+            Computation parameters. ``pars['peak']`` is overwritten.
+        templates : bool, optional
+            If False (default), the stack has one member, the complete EFT correlation
+            function. If True, member 0 is the core (additive coefficients set to zero)
+            and the others are the additive templates.
+
+        Returns
+        -------
+        xi_stack : 2D Array
+            Correlation functions on the full (unmasked) model grid, shape
+            (n_stack, n_model). A new array owned by the caller.
+        stack_names : tuple of str
+            Names of the members (``'core'`` and the template names).
+
+        Raises
+        ------
+        ValueError
+            With a single set of dilations and ``bao_amp`` != 1, which needs the wiggle
+            component to be transformed separately.
+        """
+        bao_amp = pars.get("bao_amp", 1.0)
+
+        if self._eft_single_dilation:
+            if bao_amp != 1:
+                raise ValueError(
+                    f"bao_amp = {bao_amp}, but with a single set of dilations the EFT model "
+                    "transforms the full spectrum and cannot rescale the BAO peak. Fix "
+                    "bao_amp = 1 or use separate peak/smooth dilations."
+                )
+
+            pars["peak"] = False
+            pk_stack = self.Pk_core.compute(pars, "full", templates)
+            xi_stack = self.Xi_core.compute_stack(pk_stack, self.PktoXi, pars)
+
+            # The backend P(k) buffers are overwritten at the next call: save copies
+            if self.save_components:
+                self.pk["full"]["core"] = pk_stack[0].copy()
+                self.xi["full"]["core"] = xi_stack[0].copy()
+
+            return xi_stack, self.Pk_core.stack_names("full", templates)
+
+        # Wiggle component at the peak dilations
+        pars["peak"] = True
+        pk_wiggle_stack = self.Pk_core.compute(pars, "wiggle", templates)
+        xi_wiggle_stack = self.Xi_core.compute_stack(pk_wiggle_stack, self.PktoXi, pars)
+
+        # Smooth component at the smooth dilations
+        pars["peak"] = False
+        pk_smooth_stack = self.Pk_core.compute(pars, "smooth", templates)
+        xi_stack = self.Xi_core.compute_stack(pk_smooth_stack, self.PktoXi, pars)
+
+        if self.save_components:
+            self.pk["peak"]["core"] = pk_wiggle_stack[0].copy()
+            self.pk["smooth"]["core"] = pk_smooth_stack[0].copy()
+            self.xi["peak"]["core"] = xi_wiggle_stack[0].copy()
+            self.xi["smooth"]["core"] = xi_stack[0].copy()
+
+        # xi = bao_amp xi_wiggle + xi_smooth, member by member
+        wiggle_rows = self._wiggle_rows_in_smooth_stack(templates)
+        xi_stack[wiggle_rows] += bao_amp * xi_wiggle_stack
+
+        return xi_stack, self.Pk_core.stack_names("smooth", templates)
+
+    def distort_stack(self, xi_stack):
+        """Apply the distortion matrix to a stack of correlation functions.
+
+        The whole stack is distorted with one sparse x dense product,
+        D (n_out, n_model) @ xi_stack.T (n_model, n_stack). The input is the undistorted
+        model on the full model grid, including the bins outside the scale cuts, which the
+        distortion mixes into the fitted bins.
+
+        Parameters
+        ----------
+        xi_stack : 2D Array
+            Undistorted correlation functions on the model grid, shape (n_stack, n_model).
+
+        Returns
+        -------
+        2D Array
+            Distorted correlation functions on the output (data) grid, shape
+            (n_stack, n_out). Without a distortion matrix, ``xi_stack`` itself.
+        """
+        if not self._has_distortion_mat:
+            return xi_stack
+
+        # Sparse CSR (n_out, n_model) times the dense (n_model, n_stack) transpose
+        return (self._data.distortion_mat @ xi_stack.T).T
+
+    def compute_eft(self, pars):
+        """Compute the distorted EFT correlation function of this correlation.
+
+        Stages: the undistorted stack on the full model grid
+        (:meth:`compute_eft_xi_stack`, one or two transforms), the pre-distortion
+        broadbands, the distortion matrix (:meth:`distort_stack`) and the post-distortion
+        broadbands. Additive broadbands are added once to the total correlation function
+        (in the standard model they are added to the peak and smooth components
+        separately); multiplicative ones multiply it. In Phase 2 the stack holds only the
+        complete model (no templates).
+
+        Parameters
+        ----------
+        pars : dict
+            Computation parameters. ``pars['peak']`` is overwritten.
+
+        Returns
+        -------
+        1D Array
+            Model correlation function on the output (data) grid.
+        """
+        self._reset_linear_templates()
+        xi_stack, _ = self.compute_eft_xi_stack(pars, templates=False)
+
+        # Pre-distortion broadbands: multiplicative ones act on every member, additive ones
+        # belong to the core only (the templates are per unit coefficient)
+        if self.broadband is not None:
+            xi_stack *= self.broadband.compute(pars, "pre-mul")
+            xi_stack[0] += self.broadband.compute(pars, "pre-add")
+
+        xi_model = np.ascontiguousarray(self.distort_stack(xi_stack)[0])
+
+        if self.broadband is not None:
+            xi_model *= self.broadband.compute(pars, "post-mul")
+            xi_model += self.broadband.compute(pars, "post-add")
+
+        if self.save_components:
+            self._save_distorted_eft_components(xi_model)
+
+        return xi_model
+
+    def _save_distorted_eft_components(self, xi_model):
+        """Save the distorted EFT components (output and plots only).
+
+        With one set of dilations the saved distorted 'full' component is the model itself
+        (broadbands included). With separate dilations, the saved undistorted wiggle
+        ('peak', without bao_amp) and smooth components are distorted together in one
+        product, without broadbands.
+
+        Parameters
+        ----------
+        xi_model : 1D Array
+            Distorted model correlation function.
+        """
+        if self._eft_single_dilation:
+            self.xi_distorted["full"]["core"] = xi_model.copy()
+            return
+
+        component_stack = np.vstack([self.xi["peak"]["core"], self.xi["smooth"]["core"]])
+        distorted_components = self.distort_stack(component_stack)
+        self.xi_distorted["peak"]["core"] = np.array(distorted_components[0])
+        self.xi_distorted["smooth"]["core"] = np.array(distorted_components[1])

@@ -62,3 +62,36 @@ amp_SiII(1260)_SiII(1260) A_{\rm SiII(1260)\times SiII(1260)}
 amp_SiII(1260)_SiIII(1207) A_{\rm SiII(1260)\times SiIII(1207)}
 amp_SiIII(1207)_SiIII(1207) A_{\rm SiIII(1207)\times SiIII(1207)}
 amp_CIV(eff)_CIV(eff) A_{\rm CIV(eff)\times CIV(eff)}
+# One-loop EFT model (power-spectrum = eft1loop)
+sigma8_ratio \sigma_8/\sigma_8^{\rm fid}
+b2_LYA b_{2,\alpha}
+bG2_LYA b_{\mathcal{G}_2,\alpha}
+bEta2_LYA b_{\eta^2,\alpha}
+bdeltaeta_LYA b_{\delta\eta,\alpha}
+bKKPar_LYA b_{(KK)_\parallel,\alpha}
+bPi2Par_LYA b_{\Pi^{[2]}_\parallel,\alpha}
+bPi3Par_LYA b_{\Pi^{[3]}_\parallel,\alpha}
+bdeltaPi2Par_LYA b_{(\delta\Pi^{[2]})_\parallel,\alpha}
+bKPi2Par_LYA b_{(K\Pi^{[2]})_\parallel,\alpha}
+bEtaPi2Par_LYA b_{(\eta\Pi^{[2]})_\parallel,\alpha}
+bGamma3_LYA b_{\Gamma_3,\alpha}
+Pshot_LYA P_{{\rm shot},\alpha}
+a0_LYA a_{0,\alpha}
+a2_LYA a_{2,\alpha}
+a4_LYA a_{4,\alpha}
+cs_LYA c_{0,\alpha}
+cs2_LYA c_{2,\alpha}
+cs4_LYA c_{4,\alpha}
+cs6_LYA c_{6,\alpha}
+b2_QSO b_{2,Q}
+bG2_QSO b_{\mathcal{G}_2,Q}
+bGamma3_QSO b_{\Gamma_3,Q}
+Pshot_QSO P_{{\rm shot},Q}
+a0_QSO a_{0,Q}
+a2_QSO a_{2,Q}
+a4_QSO a_{4,Q}
+cs_QSO c_{0,Q}
+cs2_QSO c_{2,Q}
+cs4_QSO c_{4,Q}
+cs6_QSO c_{6,Q}
+cx c_{\times}

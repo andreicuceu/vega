@@ -375,7 +375,17 @@ def test_correlation_function_stack(backends):
     config["cosmo"] = {"cosmo fit func": "ap_at"}
     coordinates = RtRpCoordinates(-100.0, 100.0, 100.0, 25, 25, z_eff=2.33)
     coordinates.z_grid = 2.33 + 0.1 * coordinates.rp_grid / 100.0
-    fiducial = {"z_eff": 2.33, "z_fiducial": 2.3, "Omega_m": 0.31, "Omega_de": 0.69}
+    # Hand-made fiducial: CorrelationFunction builds a LinearCosmology from it, which needs
+    # the (here unused) template spectra
+    fiducial = {
+        "z_eff": 2.33,
+        "z_fiducial": 2.3,
+        "Omega_m": 0.31,
+        "Omega_de": 0.69,
+        "k": backend.k_grid,
+        "pk_full": np.ones_like(backend.k_grid),
+        "pk_smooth": np.ones_like(backend.k_grid),
+    }
     xi_core = CorrelationFunction(
         config["model"],
         fiducial,

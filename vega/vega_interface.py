@@ -13,6 +13,7 @@ from scipy.sparse import block_array, eye_array
 
 from vega.analysis import Analysis
 from vega.analytic_marginalization import LINEAR_PARAMETERS_KEY, AnalyticMarginalization
+from vega.eft_power_spectrum import uses_eft_power_spectrum
 from vega.linear_cosmology import (
     FIDUCIAL_DICT_KEYS,
     LinearCosmology,
@@ -101,9 +102,24 @@ class VegaInterface:
             self.corr_items[name] = correlation_item.CorrelationItem(config, self.model_pk)
             self.corr_items[name].low_mem_mode = self.low_mem_mode
 
+        # Correlations modelled with the one-loop EFT power spectrum
+        self.eft_correlations = [
+            name
+            for name, corr_item in self.corr_items.items()
+            if uses_eft_power_spectrum(corr_item.config["model"])
+        ]
+
         # Read parameters
         self.params = self._read_parameters(self.corr_items, self.main_config["parameters"])
+        if self.eft_correlations:
+            # Amplitude of the EFT linear power, sigma8 / sigma8_fid (P_lin -> ratio^2 P_lin).
+            # It must be in the parameters to be sampled.
+            self.params.setdefault("sigma8_ratio", 1.0)
         self.sample_params = self._read_sample(self.main_config["sample"])
+
+        # The EFT model needs the fiducial f and r_d from the template or [fiducial]
+        if self.eft_correlations:
+            self._check_eft_linear_cosmology(linear_cosmology)
 
         # Set growth rate
         use_template_growth_rate = self.main_config["control"].getboolean(
@@ -115,6 +131,21 @@ class VegaInterface:
                 "Remove growth_rate from [sample] or set use_template_growth_rate = False."
             )
             self.params["growth_rate"] = linear_cosmology.growth_rate
+
+            # The EFT spectrum is evaluated at z_eff, so f is the fiducial f at z_eff,
+            # anchored to the template f (equal to it if z_eff = z_fid)
+            if self.eft_correlations:
+                self.params["growth_rate"] = linear_cosmology.template_growth_rate_at(
+                    self.fiducial["z_eff"]
+                )
+                if len(self.eft_correlations) < len(self.corr_items) and (
+                    self.fiducial["z_eff"] != linear_cosmology.z_fid
+                ):
+                    print(
+                        "WARNING: z_eff differs from the template redshift; the growth rate "
+                        f"f_fid(z_eff) = {self.params['growth_rate']} of the EFT correlations "
+                        "is also used by the other correlations of the run."
+                    )
         elif linear_cosmology.growth_rate is None:
             # Without a fiducial f (template or [fiducial] growth-rate), the [parameters]
             # value is used as the fiducial f (e.g. in the fast-metal terms)
@@ -972,16 +1003,21 @@ class VegaInterface:
           ``z_fiducial``, ``Omega_m``, ``Omega_de``, ``DM``, ``DH``, ``growth_rate``,
           ``sigma8``, ``rd_mpc_h`` (absent if None) and ``linear_cosmology`` (the object),
           and ``linear_power_z_eff``, the
-          :class:`vega.linear_cosmology.LinearPowerAtRedshift` at z_eff (P_lin, P_nw, f,
-          sigma8, r_d rescaled with Vega's growth function), the input of models computed
-          at z_eff;
+          :class:`vega.linear_cosmology.LinearPowerAtRedshift` at z_eff (P_lin, P_nw,
+          sigma8 rescaled with Vega's growth function, the fiducial f anchored to the
+          template f, and r_d), the input of models computed at z_eff;
         - in every existing model (``Model.set_linear_cosmology``), for the core and the
           metal correlations: the Einstein-de Sitter-rescaled P_lin(z_eff) of the Arinyo
           model (``PowerSpectrum._pk_fid``, with its cache of D_NL reset), the per-bin
           growth D^2(z) / D^2(z_norm) (``CorrelationFunction.xi_growth``), the data-template
           AP correction (``_ap_dt``, ``_at_dt``), the fiducial growth rate of the metal terms
           (``Metals.growth_rate``) and the frozen fast-metal shapes (caches emptied, so they
-          are recomputed at the next evaluation).
+          are recomputed at the next evaluation); for ``power-spectrum = eft1loop``, the
+          eftkernels loop templates, growth decomposition and IR displacements at z_eff
+          (``EFTPowerSpectrum.set_linear_cosmology``).
+
+        The ``growth_rate`` parameter is not changed: with ``use_template_growth_rate`` it
+        keeps the fiducial f of the cosmology read at initialization.
 
         Models created later (``compute_model(run_init=True)``) take these quantities from
         the installed cosmology. Not rebuilt: the k grid of existing models (a different
@@ -1005,6 +1041,41 @@ class VegaInterface:
         # Rebuild the derived state of the existing models
         for model in self.models.values():
             model.set_linear_cosmology(linear_cosmology)
+
+    def _check_eft_linear_cosmology(self, linear_cosmology):
+        """Check that the fiducial cosmology has the inputs of the EFT model.
+
+        The one-loop EFT model needs the fiducial growth rate (loop templates and IR
+        resummation) and the sound horizon (IR resummation). They must come from the
+        template header (``F_ZREF``, ``RDRAG``) or from the ``[fiducial]`` options
+        ``growth-rate`` and ``rd-mpc-h``; the ``[parameters]`` growth rate is never used as
+        the fiducial f of the EFT model.
+
+        Parameters
+        ----------
+        linear_cosmology : vega.linear_cosmology.LinearCosmology
+            Fiducial linear cosmology read from ``[fiducial]``.
+
+        Raises
+        ------
+        ValueError
+            If the fiducial growth rate or the sound horizon is unknown.
+        """
+        missing = []
+        if linear_cosmology.growth_rate is None:
+            missing.append(
+                "the growth rate (template keyword F_ZREF or [fiducial] growth-rate, f at the "
+                "template redshift)"
+            )
+        if linear_cosmology.rd_mpc_h is None:
+            missing.append(
+                "the sound horizon (template keywords RDRAG and H0, or [fiducial] rd-mpc-h in "
+                "Mpc/h)"
+            )
+        if missing:
+            raise ValueError(
+                f"The eft1loop correlations {self.eft_correlations} need {' and '.join(missing)}."
+            )
 
     @staticmethod
     def _read_parameters(corr_items, parameters_config):
