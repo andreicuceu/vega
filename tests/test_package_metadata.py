@@ -50,6 +50,8 @@ OPTIONAL_IMPORTS = {
     "pocomc": ("pocomc", {"bin/run_vega_mpi.py", "vega/samplers/pocomc.py"}),
     "schwimmbad": ("pocomc", {"bin/run_vega_mpi.py"}),
     "pypolychord": (None, {"vega/samplers/polychord.py"}),
+    # One-loop EFT backend; not yet a declared dependency or extra (development phase)
+    "eftkernels": (None, {"vega/eft_power_spectrum.py"}),
     "desimeter": (
         None,
         {"vega/models/instrumental_systematics/write_desi_instrumental_syst_table.py"},
