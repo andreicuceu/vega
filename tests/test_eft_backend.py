@@ -144,9 +144,13 @@ def reference_window(backend):
     return binning * regulator * in_fftlog_range
 
 
-def direct_eft_model(fiducial, tracer1, tracer2, mu_nodes, k_grid):
-    """eftkernels model built and prepared independently of the backend."""
-    model = eftkernels.EFTModel(tracer1, tracer2, mu=mu_nodes)
+def direct_eft_model(fiducial, tracer1, tracer2, mu_nodes, k_grid, nmax=512):
+    """eftkernels model built and prepared independently of the backend.
+
+    ``nmax`` is the FFTLog resolution; it must equal the backend's (the Vega default, 512,
+    differs from the eftkernels default, 256).
+    """
+    model = eftkernels.EFTModel(tracer1, tracer2, mu=mu_nodes, nmax=nmax)
     model.update_fiducial(
         fiducial["k"],
         fiducial["pk_linear"],

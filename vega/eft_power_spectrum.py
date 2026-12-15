@@ -15,7 +15,7 @@ Option                         Default    Meaning
 =============================  =========  ============================================
 ``eft-num-mu``                 12         Gauss-Legendre nodes on 0 <= mu_k <= 1
 ``ell_max``                    8          Maximum even multipole of the transform
-``eft-nmax``                   256        FFTLog resolution of the loops (128/256/512)
+``eft-nmax``                   512        FFTLog resolution of the loops (128/256/512)
 ``eft-k-nl``                   3.0        k_nl of the stochastic terms, in h/Mpc
 ``eft-cs6-term``               False      Include the mu^6 counterterm cs6
 ``eft-stochastic-terms``       True       Include Pshot, a0, a2, a4
@@ -27,6 +27,13 @@ Option                         Default    Meaning
 ``pk-damping-power``           required   Regulator power n
 ``model binning``              True       Apply the binning window G(k)
 =============================  =========  ============================================
+
+The regulator has no default and must be set explicitly. The convergence study of the
+development plan (step 2.6, DR2 lyaxlya + lyaxqso) recommends s = 0.25 Mpc/h with n = 4:
+the damping factor is 1/2 at k = 2.2 h/Mpc and negligible at k <= 1 h/Mpc, and the
+distorted model in the fitted bins differs from the weakly regulated limit by
+Delta chi^2 = 3e-4. With n = 2 the cut must stay at s <= 0.5 Mpc/h; sharper regulators
+(n >= 6) with a half-power scale below about 2.3 h/Mpc ring in xi at r = 5-25 Mpc/h.
 """
 
 import numpy as np
@@ -260,7 +267,7 @@ class EFTPowerSpectrum:
             no_ir_resummation=config.getboolean("eft-no-ir-resummation", False),
             add_stochastic_terms=config.getboolean("eft-stochastic-terms", True),
             add_cs6_term=config.getboolean("eft-cs6-term", False),
-            nmax=config.getint("eft-nmax", 256),
+            nmax=config.getint("eft-nmax", 512),
         )
         self.eft_model.set_output_grid(self.k_grid, mu=self.mu_nodes)
 
