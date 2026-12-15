@@ -55,6 +55,11 @@ History
   ``Abacus-Colore-2LPT/Abacus-Colore-2LPT_eftkernels.fits`` (z = 2.33, for the 2LPT mocks)
   and ``AbacusSummit/AbacusSummit_z_2.5_eftkernels.fits`` (z = 2.5, for the AbacusSummit
   mocks), both from 1e-5 to 1152.5 h/Mpc with the columns PK, PKSB, PKNW and PKSBR.
+* New ``[model]`` option ``eft-fftlog`` (``default`` or ``legacy``) selecting the FFTLog
+  settings of the eftkernels one-loop integrals. ``default`` follows eftkernels >= 0.5
+  (k from 1e-5 to 1e3 h/Mpc, tilt -1.9, power-law extension of the input; validated
+  against a direct quadrature of every loop column); ``legacy`` reproduces the loops of
+  earlier versions. The EFT backend tests read the FFTLog k range from the model.
 
 1.8.1 (2026-11-25)
 ------------------
