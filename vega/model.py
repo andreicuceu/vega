@@ -5,17 +5,17 @@ from . import correlation_func as corr_func
 from .linear_cosmology import get_linear_cosmology
 
 
-def uses_single_eft_dilation(scale_params):
-    """Whether the peak and smooth components share one set of dilations.
+def uses_full_eft_scaling(scale_params):
+    """Whether the peak and smooth components share one set of scale parameters.
 
     This is the case when ``ScaleParameters.get_ap_at`` returns the same (ap, at) for the
     peak (``params['peak'] = True``) and smooth components for any parameter values, i.e.
     ``full-shape = True`` with ``full-shape-alpha = True``: ``phi_full``, ``alpha_full``
     (``phi_alpha``), ``ap_full``, ``at_full`` (``ap_at``) or ``aiso_full``,
-    ``epsilon_full`` (``aiso_epsilon``) for both components. With ``full-shape = True``
-    and ``full-shape-alpha = False`` (``phi_alpha`` only), ``phi_full`` is shared but the
-    peak uses ``alpha`` and the smooth component ``alpha_smooth``, so the components are
-    dilated separately.
+    ``epsilon_full`` (``aiso_epsilon``) for both components (full scaling). With
+    ``full-shape = True`` and ``full-shape-alpha = False`` (``phi_alpha`` only),
+    ``phi_full`` is shared but the peak uses ``alpha`` and the smooth component
+    ``alpha_smooth``, so the components are rescaled separately.
 
     Parameters
     ----------
@@ -25,8 +25,8 @@ def uses_single_eft_dilation(scale_params):
     Returns
     -------
     bool
-        True if the full EFT spectrum can be transformed once with a single set of
-        dilations, False if the wiggle and smooth components need separate transforms.
+        True if the full EFT spectrum can be transformed once with one set of scale
+        parameters, False if the wiggle and smooth components need separate transforms.
     """
     return scale_params.full_shape and scale_params.full_shape_alpha
 
@@ -37,10 +37,10 @@ class Model:
 
     With ``power-spectrum = eft1loop`` in the ``[model]`` section, the core P(k, mu) is
     the one-loop EFT spectrum of :class:`vega.eft_power_spectrum.EFTPowerSpectrum`,
-    propagated as a stack (core, and in Phase 3 the additive templates) through the
-    Gauss-Legendre multipole projection, the Hankel transform, the configuration-space
-    AP rescaling, the per-bin redshift evolution (normalized at z_eff) and the distortion
-    matrix (:meth:`compute_eft_xi_stack`, :meth:`distort_stack`).
+    propagated as a stack (core, and the templates of the analytically marginalized EFT
+    coefficients) through the Gauss-Legendre multipole projection, the Hankel transform,
+    the configuration-space scaling (AP), the per-bin redshift evolution (normalized at
+    z_eff) and the distortion matrix (:meth:`compute_eft_xi_stack`, :meth:`distort_stack`).
     """
 
     def __init__(self, corr_item, fiducial, scale_params, data=None):
@@ -120,7 +120,7 @@ class Model:
                 mu_weights=self.Pk_core.mu_weights,
                 ell_max=self.Pk_core.ell_max,
             )
-            self._eft_single_dilation = uses_single_eft_dilation(scale_params)
+            self._eft_full_scaling = uses_full_eft_scaling(scale_params)
         else:
             # Initialize main Power Spectrum object
             self.Pk_core = power_spectrum.PowerSpectrum(
@@ -190,9 +190,11 @@ class Model:
 
         # Linear parameters whose unit-amplitude templates are captured at every evaluation,
         # set by the analytic marginalization. The templates are on the model grid, before
-        # the distortion matrix and without broadbands, keyed by parameter name.
+        # the distortion matrix and without broadbands, keyed by parameter name. The EFT
+        # templates are captured after the distortion, on the output grid.
         self.linear_parameters = set()
         self.linear_templates = {}
+        self.distorted_linear_templates = {}
 
     def set_linear_cosmology(self, linear_cosmology):
         """Rebuild the quantities derived from the fiducial linear cosmology.
@@ -546,24 +548,26 @@ class Model:
     def compute_eft_xi_stack(self, pars, templates=False):
         """Compute the undistorted EFT correlation-function stack on the full model grid.
 
-        The dilations follow ``ScaleParameters.get_ap_at``:
+        The scale parameters follow ``ScaleParameters.get_ap_at``:
 
-        - one set of dilations for both components (:func:`uses_single_eft_dilation`,
-          e.g. ``full-shape = True`` with ``full-shape-alpha = True``): the full EFT
-          spectrum is transformed once at the smooth-component (``peak = False``)
-          dilations, which are then those of the peak as well. ``bao_amp`` must be 1.
-        - otherwise: the wiggle component at the peak dilations (``peak = True``, e.g.
-          ``phi``, ``alpha``) and the smooth component at the smooth dilations
-          (``peak = False``: ``phi_smooth``, ``alpha_smooth`` with ``smooth-scaling``, or
-          none), two transforms, xi = bao_amp xi_wiggle + xi_smooth.
+        - full scaling, one set of scale parameters for both components
+          (:func:`uses_full_eft_scaling`, e.g. ``full-shape = True`` with
+          ``full-shape-alpha = True``): the full EFT spectrum is transformed once at the
+          smooth-component (``peak = False``) scale parameters, which are then those of the
+          peak as well. ``bao_amp`` must be 1.
+        - otherwise, separate peak/smooth scale parameters: the wiggle component at the
+          peak scale parameters (``peak = True``, e.g. ``phi``, ``alpha``) and the smooth
+          component at the smooth ones (``peak = False``: ``phi_smooth``, ``alpha_smooth``
+          with ``smooth-scaling``, or none), two transforms,
+          xi = bao_amp xi_wiggle + xi_smooth.
 
         The IR damping of the BAO is part of the eftkernels wiggle component; the
         ``sigmaNL`` peak damping of the standard model is never applied. Every member of
         the stack goes through the same linear operations, so with templates the result
-        is the stack of the core and of the unit-coefficient templates (captured here,
-        before the distortion matrix, for the analytic marginalization of Phase 3). With
-        separate dilations, the wiggle members are added to the smooth members of the
-        same name.
+        is the stack of the core and of the unit-coefficient templates. With separate
+        scale parameters the wiggle members, multiplied by ``bao_amp``, are added to the
+        smooth members of the same name, so that each template is the response of the
+        complete model to its coefficient.
 
         Parameters
         ----------
@@ -585,17 +589,18 @@ class Model:
         Raises
         ------
         ValueError
-            With a single set of dilations and ``bao_amp`` != 1, which needs the wiggle
-            component to be transformed separately.
+            With full scaling and ``bao_amp`` != 1, which needs the wiggle component to be
+            transformed separately.
         """
         bao_amp = pars.get("bao_amp", 1.0)
 
-        if self._eft_single_dilation:
+        if self._eft_full_scaling:
             if bao_amp != 1:
                 raise ValueError(
-                    f"bao_amp = {bao_amp}, but with a single set of dilations the EFT model "
-                    "transforms the full spectrum and cannot rescale the BAO peak. Fix "
-                    "bao_amp = 1 or use separate peak/smooth dilations."
+                    f"bao_amp = {bao_amp}, but with full scaling (one set of scale "
+                    "parameters) the EFT model transforms the full spectrum and cannot "
+                    "rescale the BAO peak. Fix bao_amp = 1 or use separate peak/smooth "
+                    "scale parameters."
                 )
 
             pars["peak"] = False
@@ -609,12 +614,12 @@ class Model:
 
             return xi_stack, self.Pk_core.stack_names("full", templates)
 
-        # Wiggle component at the peak dilations
+        # Wiggle component at the peak scale parameters
         pars["peak"] = True
         pk_wiggle_stack = self.Pk_core.compute(pars, "wiggle", templates)
         xi_wiggle_stack = self.Xi_core.compute_stack(pk_wiggle_stack, self.PktoXi, pars)
 
-        # Smooth component at the smooth dilations
+        # Smooth component at the smooth scale parameters
         pars["peak"] = False
         pk_smooth_stack = self.Pk_core.compute(pars, "smooth", templates)
         xi_stack = self.Xi_core.compute_stack(pk_smooth_stack, self.PktoXi, pars)
@@ -656,6 +661,75 @@ class Model:
         # Sparse CSR (n_out, n_model) times the dense (n_model, n_stack) transpose
         return (self._data.distortion_mat @ xi_stack.T).T
 
+    def eft_linear_coefficient_names(self):
+        """EFT coefficients of this correlation that enter the model linearly.
+
+        Returns
+        -------
+        tuple of str
+            Coefficients with an additive template (see
+            ``EFTPowerSpectrum.linear_coefficient_names``); empty for the standard model.
+        """
+        if not self._use_eft:
+            return ()
+        return self.Pk_core.linear_coefficient_names()
+
+    def eft_coefficient_names(self):
+        """All EFT coefficients of this correlation, linear or not.
+
+        Returns
+        -------
+        tuple of str
+            ``EFTPowerSpectrum.coefficient_names`` plus the excluded coefficients (fixed to
+            zero); empty for the standard model.
+        """
+        if not self._use_eft:
+            return ()
+        return self.Pk_core.coefficient_names
+
+    def _reduce_eft_stack(self, xi_stack, stack_names, marginalized_names, pars):
+        """Keep the templates of the marginalized coefficients and fold the others into the core.
+
+        The model is linear in every template coefficient, so the coefficients that are not
+        marginalized (sampled or fixed) enter the core with their values in ``pars``,
+        and the marginalized ones keep their unit-coefficient templates.
+
+        Parameters
+        ----------
+        xi_stack : 2D Array
+            Stack ``[core, T_1, ..., T_N]`` of :meth:`compute_eft_xi_stack`, shape
+            (N + 1, n_model). Its core row is updated in place.
+        stack_names : tuple of str
+            Names of the members.
+        marginalized_names : collection of str
+            Marginalized coefficients; all must be in ``stack_names``.
+        pars : dict
+            Computation parameters (values of the other coefficients; absent ones are zero).
+
+        Returns
+        -------
+        reduced_stack : 2D Array
+            ``[core + sum_j c_j T_j, T_m1, T_m2, ...]``, shape (1 + n_marginalized, n_model).
+        template_names : tuple of str
+            Marginalized coefficients in the order of the reduced stack (stack order).
+        """
+        template_rows = [
+            row for row, name in enumerate(stack_names) if row > 0 and name in marginalized_names
+        ]
+        folded_rows = [
+            row
+            for row, name in enumerate(stack_names)
+            if row > 0 and name not in marginalized_names and pars.get(name, 0.0) != 0
+        ]
+
+        if folded_rows:
+            folded_coefficients = np.array([pars[stack_names[row]] for row in folded_rows])
+            xi_stack[0] += folded_coefficients @ xi_stack[folded_rows]
+
+        reduced_stack = xi_stack[[0] + template_rows]
+        template_names = tuple(stack_names[row] for row in template_rows)
+        return reduced_stack, template_names
+
     def compute_eft(self, pars):
         """Compute the distorted EFT correlation function of this correlation.
 
@@ -664,8 +738,17 @@ class Model:
         broadbands, the distortion matrix (:meth:`distort_stack`) and the post-distortion
         broadbands. Additive broadbands are added once to the total correlation function
         (in the standard model they are added to the peak and smooth components
-        separately); multiplicative ones multiply it. In Phase 2 the stack holds only the
-        complete model (no templates).
+        separately); multiplicative ones multiply it.
+
+        Without analytically marginalized EFT coefficients the stack holds only the
+        complete model. With them (``linear_parameters``, set by the analytic
+        marginalization), the stack holds the core and the templates of the marginalized
+        coefficients (the other coefficients are folded into the core,
+        :meth:`_reduce_eft_stack`), and every member goes through the same operations:
+        the same transform, scaling, redshift evolution, ``bao_amp`` of the wiggle part,
+        multiplicative broadbands and distortion. The distorted templates on the output
+        grid are stored in ``distorted_linear_templates``, so that
+        model(c) = model(0) + sum_i c_i T_i holds exactly in the data space.
 
         Parameters
         ----------
@@ -675,10 +758,29 @@ class Model:
         Returns
         -------
         1D Array
-            Model correlation function on the output (data) grid.
+            Model correlation function on the output (data) grid, with the marginalized
+            coefficients at their values in ``pars`` (zero in the likelihood).
         """
-        self._reset_linear_templates()
-        xi_stack, _ = self.compute_eft_xi_stack(pars, templates=False)
+        # Linear terms of the standard model (QSO radiation, instrumental systematics) are
+        # refused on the EFT path; its templates are captured after the distortion below
+        self.linear_templates = {}
+        self.distorted_linear_templates = {}
+        marginalized_names = self.linear_parameters & set(self.eft_linear_coefficient_names())
+
+        if marginalized_names:
+            xi_stack, stack_names = self.compute_eft_xi_stack(pars, templates=True)
+            xi_stack, template_names = self._reduce_eft_stack(
+                xi_stack, stack_names, marginalized_names, pars
+            )
+
+            # The marginalized coefficients themselves enter with their values in pars
+            # (zero in the likelihood, the fitted values for the best-fit model)
+            template_values = np.array([pars.get(name, 0.0) for name in template_names])
+            if np.any(template_values != 0):
+                xi_stack[0] += template_values @ xi_stack[1:]
+        else:
+            xi_stack, _ = self.compute_eft_xi_stack(pars, templates=False)
+            template_names = ()
 
         # Pre-distortion broadbands: multiplicative ones act on every member, additive ones
         # belong to the core only (the templates are per unit coefficient)
@@ -686,11 +788,17 @@ class Model:
             xi_stack *= self.broadband.compute(pars, "pre-mul")
             xi_stack[0] += self.broadband.compute(pars, "pre-add")
 
-        xi_model = np.ascontiguousarray(self.distort_stack(xi_stack)[0])
+        distorted_stack = self.distort_stack(xi_stack)
 
         if self.broadband is not None:
-            xi_model *= self.broadband.compute(pars, "post-mul")
+            distorted_stack = distorted_stack * self.broadband.compute(pars, "post-mul")
+
+        xi_model = np.array(distorted_stack[0])
+        if self.broadband is not None:
             xi_model += self.broadband.compute(pars, "post-add")
+
+        for row, name in enumerate(template_names, start=1):
+            self.distorted_linear_templates[name] = distorted_stack[row]
 
         if self.save_components:
             self._save_distorted_eft_components(xi_model)
@@ -700,17 +808,19 @@ class Model:
     def _save_distorted_eft_components(self, xi_model):
         """Save the distorted EFT components (output and plots only).
 
-        With one set of dilations the saved distorted 'full' component is the model itself
-        (broadbands included). With separate dilations, the saved undistorted wiggle
-        ('peak', without bao_amp) and smooth components are distorted together in one
-        product, without broadbands.
+        With full scaling the saved distorted 'full' component is the model itself
+        (broadbands included). With separate scale parameters, the saved undistorted
+        wiggle ('peak', without bao_amp) and smooth components are distorted together in
+        one product, without broadbands. With marginalized EFT coefficients the saved
+        undistorted components are the core of the template stack, i.e. with all template
+        coefficients set to zero.
 
         Parameters
         ----------
         xi_model : 1D Array
             Distorted model correlation function.
         """
-        if self._eft_single_dilation:
+        if self._eft_full_scaling:
             self.xi_distorted["full"]["core"] = xi_model.copy()
             return
 

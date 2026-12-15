@@ -5,6 +5,18 @@ import h5py
 import numpy as np
 from astropy.io import fits
 
+# Header cards of the best-fit statistics: card -> (key of VegaInterface.fit_statistics,
+# comment)
+FIT_STATISTICS_CARDS = {
+    "CHI2DATA": ("chi2_data", "chi^2 of the data at best-fit linear coeffs"),
+    "CHI2PLIN": ("chi2_prior_linear", "Prior chi^2 of marginalized linear coeffs"),
+    "CHI2PNL": ("chi2_prior_nonlinear", "Prior chi^2 of sampled parameters"),
+    "LOGDETF": ("log_det_fisher", "log det F of marginalized linear coeffs"),
+    "NEFFLIN": ("num_effective_linear", "tr[(F - Lambda) F^-1], data-set linear coeffs"),
+    "MARGLDET": ("marginalization_log_det", "Objective includes log det F (marginal)"),
+    "NRESTART": ("num_migrad_restarts", "Number of MIGRAD + HESSE restarts"),
+}
+
 
 class Output:
     """Class for handling the Vega output,
@@ -427,6 +439,8 @@ class Output:
         marg_coeff_hdu.header.comments["TTYPE2"] = "Names of marginalized coefficients"
         marg_coeff_hdu.header.comments["TTYPE3"] = "Bestfit values of the coefficients"
         marg_coeff_hdu.header.comments["TTYPE4"] = "Errors at fixed sampled parameters"
+        marg_coeff_hdu.header["ERRCOND"] = True
+        marg_coeff_hdu.header.comments["ERRCOND"] = "Errors conditional on sampled best fit"
 
         return marg_coeff_hdu
 
@@ -469,8 +483,15 @@ class Output:
         bestfit_hdu = fits.BinTableHDU.from_columns([col1, col2, col3, col4])
         bestfit_hdu.name = "BESTFIT"
 
-        # Add all the attributes of the minimum to the header
-        bestfit_hdu.header["FVAL"] = minimizer.fmin.fval
+        # Add all the attributes of the minimum to the header. FVAL is the chi2 (data and
+        # priors); with analytically marginalized parameters and the marginal objective,
+        # the minimized value OBJFVAL also contains log det F.
+        fit_statistics = getattr(minimizer, "fit_statistics", None)
+        if fit_statistics is None:
+            bestfit_hdu.header["FVAL"] = minimizer.fmin.fval
+        else:
+            bestfit_hdu.header["FVAL"] = fit_statistics["chi2"]
+        bestfit_hdu.header["OBJFVAL"] = minimizer.fmin.fval
         bestfit_hdu.header["PVALUE"] = minimizer.p_value
         bestfit_hdu.header["VALID"] = minimizer.minuit.valid
         bestfit_hdu.header["ACCURATE"] = minimizer.minuit.accurate
@@ -490,11 +511,18 @@ class Output:
                 bestfit_hdu.header[card] = int(dof_counts[key])
                 bestfit_hdu.header.comments[card] = comment
 
+        # Terms of the objective at the best fit (VegaInterface.compute_fit_statistics)
+        if fit_statistics is not None:
+            for card, (key, comment) in FIT_STATISTICS_CARDS.items():
+                bestfit_hdu.header[card] = fit_statistics[key]
+                bestfit_hdu.header.comments[card] = comment
+
         bestfit_hdu.header.comments["TTYPE1"] = "Names of sampled parameters"
         bestfit_hdu.header.comments["TTYPE2"] = "Bestfit values of sampled parameters"
         bestfit_hdu.header.comments["TTYPE3"] = "Errors around the bestfit"
         bestfit_hdu.header.comments["TTYPE4"] = "Covariance matrix around the bestfit"
-        bestfit_hdu.header.comments["FVAL"] = "Bestfit chi^2 value"
+        bestfit_hdu.header.comments["FVAL"] = "Bestfit chi^2 value (data + priors)"
+        bestfit_hdu.header.comments["OBJFVAL"] = "Minimized objective (chi^2 [+ log det F])"
         bestfit_hdu.header.comments["VALID"] = "Flag for valid fit"
         bestfit_hdu.header.comments["ACCURATE"] = "Flag for accurate fit"
         bestfit_hdu.header.comments["PVALUE"] = "PTE as calculated by vega"
@@ -784,6 +812,10 @@ class Output:
         # Write down all attributes of the minimum
         for item, value in minimizer.fmin.items():
             bf_group.attrs[item] = value
+
+        # Terms of the objective at the best fit (VegaInterface.compute_fit_statistics)
+        for key, value in (getattr(minimizer, "fit_statistics", None) or {}).items():
+            bf_group.attrs[key] = value
 
         return bf_group
 

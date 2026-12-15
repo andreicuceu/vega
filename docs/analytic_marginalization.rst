@@ -152,9 +152,58 @@ propagated through the distortion matrix of every correlation it enters:
 * ``bias_<m>`` or ``bias_eta_<m>``: all correlations with the metal <m>; template
   rebuilt at each evaluation, as it depends on the parameters of the main tracers.
 
-All these terms enter the smooth (or full) component, so their templates carry no
-``bao_amp`` factor. Multiplicative broadbands are not applied to them (warning).
-Only rp/rt data are supported, and ``model_pk`` is not.
+* EFT coefficients (``power-spectrum = eft1loop``) that enter the one-loop spectrum
+  linearly: the forest cubic biases ``bPi3Par_LYA``, ``bdeltaPi2Par_LYA``,
+  ``bKPi2Par_LYA``, ``bEtaPi2Par_LYA``, ``bGamma3_QSO``, the counterterms ``cs_<T>``,
+  ``cs2_<T>``, ``cs4_<T>``, ``cx`` (and ``cs6_<T>`` and the stochastic terms when
+  enabled). One parameter spans every correlation it enters (``cs_LYA`` in Lya x Lya
+  and Lya x QSO). Templates rebuilt at each evaluation. Coefficients that enter
+  through the loops (``bias``, ``b2``, ``bG2``, ...) are refused, as is
+  ``bGamma3_LYA``, fixed to zero unless ``eft-lya-bgamma3 = True``.
+
+The terms of the standard model enter the smooth (or full) component, so their
+templates carry no ``bao_amp`` factor. Multiplicative broadbands are not applied to
+them (warning). The EFT templates are part of the full spectrum: they are propagated
+in one stack with the core, through the same transform, scaling, redshift
+evolution, multiplicative broadbands and distortion matrix; with separate
+peak/smooth scale parameters the wiggle part of each template is multiplied by
+``bao_amp`` and added to its smooth part before the distortion, as for the core.
+Each EFT template is then the exact response of the distorted model to its
+coefficient. Only rp/rt data are supported, and ``model_pk`` is not.
+
+Example with the 12 linear EFT coefficients of Lya x Lya + Lya x QSO, with the
+provisional priors of the EFT development plan (to be validated for each analysis)::
+
+    [analytic marginalization]
+    bPi3Par_LYA = True
+    bdeltaPi2Par_LYA = True
+    bKPi2Par_LYA = True
+    bEtaPi2Par_LYA = True
+    cs_LYA = True
+    cs2_LYA = True
+    cs4_LYA = True
+    bGamma3_QSO = True
+    cs_QSO = True
+    cs2_QSO = True
+    cs4_QSO = True
+    cx = True
+
+    [priors]
+    bPi3Par_LYA = gaussian 0 2
+    bdeltaPi2Par_LYA = gaussian 0 2
+    bKPi2Par_LYA = gaussian 0 2
+    bEtaPi2Par_LYA = gaussian 0 2
+    cs_LYA = gaussian 0 1
+    cs2_LYA = gaussian 0 1
+    cs4_LYA = gaussian 0 1
+    bGamma3_QSO = gaussian 1.3 1
+    cs_QSO = gaussian 0 10
+    cs2_QSO = gaussian 0 10
+    cs4_QSO = gaussian 0 10
+    cx = gaussian 0 100
+
+Any of these coefficients can instead be sampled (listed in ``[sample]``, not in
+``[analytic marginalization]``), with the same ``[priors]`` entry.
 
 With :math:`P` the precision after the per-correlation marginalizations above,
 :math:`r` the residual of the model with these parameters set to zero, :math:`T`
@@ -174,8 +223,32 @@ modified. Fixed templates are multiplied by the precision once; the templates
 that change cost one product of the precision with the residual and these
 templates. With templates that depend on the sampled parameters,
 :math:`\log\det F` depends on them too, so ``chi2()`` (the profile over the
-coefficients, used by the minimizer) and ``log_lik()`` (the marginal likelihood,
-used by the samplers) are no longer related by a constant.
+coefficients) and ``log_lik()`` (the marginal likelihood) are no longer related by a
+constant.
+
+The minimizer, the chi2 scans and the Monte Carlo fits minimize
+``fit_objective()``: in runs with one-loop EFT correlations, by default
+:math:`\chi^2 + \log\det F`, i.e. :math:`-2 \log L` of the marginal likelihood up to a
+constant, the objective whose minimum the samplers' posterior refers to. In runs
+without EFT correlations the default is the :math:`\chi^2` of earlier versions for the
+fits, while the samplers keep the marginal likelihood; setting the option explicitly
+applies it to both. With::
+
+    [control]
+    marginalization-log-det = False
+
+the :math:`\log\det F` term is dropped from both ``fit_objective()`` and
+``log_lik()``, which gives the profile likelihood in the linear coefficients
+(e.g. for comparisons with fits that sample them explicitly). After a fit, Vega
+reports and writes (``BESTFIT`` header: ``FVAL``, ``OBJFVAL``, ``CHI2DATA``,
+``CHI2PLIN``, ``CHI2PNL``, ``LOGDETF``, ``NEFFLIN``, ``MARGLDET``) the chi2 of the
+data at the best-fit coefficients, the prior chi2 of the linear coefficients and of
+the sampled parameters, :math:`\log\det F`,
+:math:`N_{\rm eff} = {\rm tr}[(F - \Lambda) F^{-1}]` (the number of linear
+coefficients set by the data) and the minimized objective. ``FVAL`` remains the
+chi2 (data and priors). The best-fit coefficients and their errors
+(:math:`F^{-1}`, conditional on the best-fit sampled parameters) are in the
+``MARGCOEFF`` table.
 
 Templates with flat priors that are degenerate within the fitted bins are refused
 at initialization; Gaussian priors remove the degeneracy.

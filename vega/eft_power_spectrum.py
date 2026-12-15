@@ -20,7 +20,9 @@ Option                         Default    Meaning
                                          ``legacy`` (eftkernels < 0.5, see below)
 ``eft-k-nl``                   3.0        k_nl of the stochastic terms, in h/Mpc
 ``eft-cs6-term``               False      Include the mu^6 counterterm cs6
-``eft-stochastic-terms``       True       Include Pshot, a0, a2, a4
+``eft-stochastic-terms``       False      Include Pshot, a0, a2, a4
+``eft-lya-bgamma3``            False      Include bGamma3 of the continuous (forest)
+                                         tracers; fixed to zero otherwise
 ``eft-kaiser-only``            False      Linear Kaiser spectrum only (tests)
 ``eft-tree-only``              False      IR-resummed tree spectrum only (tests)
 ``eft-no-ir-resummation``      False      Switch off the IR resummation (tests)
@@ -39,6 +41,19 @@ h/Mpc, tilt -1.7) reproduces the loops of code versions <= v1.2; its P22 contact
 are wrong by up to 8e-3 at k <= 1 h/Mpc and 0.24 at 1-4 h/Mpc of the linear spectrum (a
 change of 4.4e-4 in the DR2 joint-A chi^2). The model is set to zero outside the FFTLog
 k range of the chosen settings.
+
+Linear coefficients and their defaults (development plan step 3.0). The stochastic terms
+(``Pshot``, ``a0``, ``a2``, ``a4``) are contact terms without support at the separations
+fitted in configuration space, so they are off by default. The forest cubic-bias
+templates obey the exact identity
+T_KPi2 = -(30/101) T_Pi3 + (109/303) T_deltaPi2 + (175/404) T_Gamma3, so ``bGamma3`` of
+the continuous tracers is fixed to zero by default and absorbed by the other cubic biases:
+b'_KPi2 = b_KPi2 + (404/175) b_Gamma3, b'_Pi3 = b_Pi3 + (24/35) b_Gamma3,
+b'_deltaPi2 = b_deltaPi2 - (436/525) b_Gamma3. Its template is then removed from the stack
+and a value given for it is refused unless zero (``eft-lya-bgamma3 = True`` keeps it).
+``bGamma3`` of the discrete tracers (QSO) is always kept. The coefficients with an
+additive template (:meth:`EFTPowerSpectrum.linear_coefficient_names`) can be marginalized
+analytically in the ``[analytic marginalization]`` section of the main config.
 
 The regulator has no default and must be set explicitly. It is parametrized by the
 wavenumber k_1/2 at which it equals 1/2, so that one parameter sets the cut for any power
@@ -81,6 +96,9 @@ _UNSUPPORTED_MODEL_OPTIONS = (
     "mock-bin-size",
     "single_multipole",
 )
+
+# Oldest eftkernels version with the options used here (include_continuous_bgamma3)
+MINIMUM_EFTKERNELS_VERSION = (0, 5, 1)
 
 # Tolerance of the check that a discrete tracer has bias_eta = 1 (halo relations)
 _DISCRETE_BIAS_ETA_RTOL = 1e-10
@@ -279,9 +297,18 @@ class EFTPowerSpectrum:
             If eftkernels is not installed.
         """
         try:
+            import eftkernels
             from eftkernels import EFTModel
         except ImportError as exc:
             raise ImportError("The eft1loop power spectrum requires eftkernels.") from exc
+
+        installed_version = tuple(int(part) for part in eftkernels.__version__.split(".")[:3])
+        if installed_version < MINIMUM_EFTKERNELS_VERSION:
+            required = ".".join(str(part) for part in MINIMUM_EFTKERNELS_VERSION)
+            raise ImportError(
+                f"The eft1loop power spectrum requires eftkernels >= {required}, "
+                f"found {eftkernels.__version__}."
+            )
 
         if rmu_binning:
             raise NotImplementedError(
@@ -337,6 +364,19 @@ class EFTPowerSpectrum:
 
         self._check_tracers()
 
+        # bGamma3 of the continuous tracers is exactly degenerate with the other forest
+        # cubic biases (module docstring): by default it is fixed to zero, and eftkernels
+        # drops its template (include_continuous_bgamma3 = False)
+        self.include_continuous_bgamma3 = config.getboolean("eft-lya-bgamma3", False)
+        self.excluded_coefficients = ()
+        if not self.include_continuous_bgamma3:
+            continuous_names = dict.fromkeys(
+                tracer["name"]
+                for tracer in (self.tracer1, self.tracer2)
+                if tracer["type"] == "continuous"
+            )
+            self.excluded_coefficients = tuple(f"bGamma3_{name}" for name in continuous_names)
+
         self.eft_model = EFTModel(
             self.tracer1,
             self.tracer2,
@@ -345,8 +385,9 @@ class EFTPowerSpectrum:
             kaiser_only=config.getboolean("eft-kaiser-only", False),
             tree_only=config.getboolean("eft-tree-only", False),
             no_ir_resummation=config.getboolean("eft-no-ir-resummation", False),
-            add_stochastic_terms=config.getboolean("eft-stochastic-terms", True),
+            add_stochastic_terms=config.getboolean("eft-stochastic-terms", False),
             add_cs6_term=config.getboolean("eft-cs6-term", False),
+            include_continuous_bgamma3=self.include_continuous_bgamma3,
             nmax=config.getint("eft-nmax", 512),
             fftlog=fftlog_settings(config.get("eft-fftlog", "default")),
         )
@@ -480,7 +521,8 @@ class EFTPowerSpectrum:
         self._window = None
 
         # Template names depend on the component (the wiggle part has no stochastic
-        # templates) but not on the coefficient values
+        # templates) but not on the coefficient values. Excluded coefficients (bGamma3 of
+        # the continuous tracers by default) have no template in eftkernels.
         self.template_names = {}
         for component in ("full", "smooth", "wiggle"):
             spectrum = self.eft_model.compute(
@@ -527,6 +569,35 @@ class EFTPowerSpectrum:
         if self.template_names is None:
             raise RuntimeError("Call prepare_linear_cosmology first.")
         return ("core",) + self.template_names[component]
+
+    @property
+    def coefficient_names(self):
+        """Names of all EFT coefficients of the tracer pair, linear or not.
+
+        Returns
+        -------
+        tuple of str
+            eftkernels dictionary keys with the tracer suffix (``bias_LYA``, ``b2_LYA``,
+            ``cs2_QSO``, ...) and ``cx`` for a cross-correlation of a continuous and a
+            discrete tracer.
+        """
+        return self._eft_keys
+
+    def linear_coefficient_names(self):
+        """Coefficients that enter the spectrum linearly, through one additive template.
+
+        These are the coefficients of the full-spectrum stack of :meth:`compute` (the
+        smooth stack has the same ones), i.e. the forest cubic biases, ``bGamma3``,
+        counterterms, ``cx`` and, when enabled, the stochastic terms and ``cs6``, minus the
+        excluded coefficients. All other EFT coefficients (``bias``, ``bias_eta``, ``b2``,
+        ``bG2``, ...) enter non-linearly through the loops.
+
+        Returns
+        -------
+        tuple of str
+            Coefficient names in stack order.
+        """
+        return self.stack_names("full", templates=True)[1:]
 
     def compute_Gk(self, params=None):
         """Binning window G(k, mu) on the EFT (mu_k, k) nodes.
@@ -696,6 +767,18 @@ class EFTPowerSpectrum:
         amplitude = sigma8_ratio**2
 
         eft_params = {key: params[key] for key in self._eft_keys if key in params}
+
+        # Excluded coefficients stay at zero (eftkernels also refuses non-zero values; the
+        # check here gives the Vega option in the message)
+        for name in self.excluded_coefficients:
+            value = eft_params.pop(name, 0.0)
+            if value != 0:
+                raise ValueError(
+                    f"{name} = {value}, but bGamma3 of the continuous tracers is fixed to zero "
+                    "(exact identity of the forest cubic-bias templates). Set it to zero, "
+                    "remove it, or set 'eft-lya-bgamma3 = True' in [model]."
+                )
+
         for tracer in (self.tracer1, self.tracer2):
             bias, bias_eta = self._linear_bias_and_eta(params, tracer, growth_rate)
             eft_params[f"bias_{tracer['name']}"] = bias
@@ -733,7 +816,7 @@ class EFTPowerSpectrum:
             Computation parameters (see :meth:`map_parameters`).
         component : {'full', 'smooth', 'wiggle'}, optional
             Spectrum component: the full spectrum, or the no-wiggle and wiggle parts
-            for separate peak/smooth dilations. Default is 'full'.
+            for separate peak/smooth scale parameters. Default is 'full'.
         templates : bool, optional
             If False (default), the stack has one member: the complete spectrum with
             all coefficients from ``params``. If True, member 0 is the core (additive

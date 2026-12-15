@@ -44,7 +44,12 @@ priors), each evaluation computes
 which is the chi2 at the best-fit coefficients ``inv(F) b`` including the prior
 penalty, and adds ``log det F + sum(log sigma^2) - num_flat * log(2 pi)`` (Gaussian
 coefficients in the sum, flat ones in ``num_flat``) to minus twice the
-log-likelihood. The covariance is not modified.
+log-likelihood. The covariance is not modified. In runs with one-loop EFT
+correlations the minimizer and the samplers use this marginal likelihood by default;
+in other runs the samplers use it and the minimizer minimizes the chi2, as in earlier
+versions. ``marginalization-log-det`` in ``[control]`` sets both: with ``False`` the
+``log det F`` term is dropped, which gives the profile likelihood in these coefficients
+(``VegaInterface.fit_objective``).
 
 All marginalized coefficients use the same convention: the model itself is
 evaluated with the coefficients set to zero, and the coefficients are marginalized
@@ -839,23 +844,30 @@ class AnalyticMarginalization:
             varied_parameters |= set(interface.main_config["chi2 scan"])
 
         broadband_ids = set()
-        correlations_with_templates = set()
-        for name, component in self.components.items():
+        for component in self.components.values():
             for family in component.families:
                 if family.name == "broadband":
                     broadband_ids |= set(family.ids)
-                    correlations_with_templates.add(name)
 
         if self.linear is not None:
             self.linear.initialize(varied_parameters)
-            for name, parameters in self.linear.component_parameters.items():
-                if parameters:
-                    correlations_with_templates.add(name)
 
         for name in interface.corr_items:
-            if name in correlations_with_templates and has_multiplicative_broadbands(
-                interface.models[name]
-            ):
+            # The EFT templates go through the multiplicative broadbands with the core
+            standard_model_parameters = [
+                parameter
+                for parameter in (
+                    self.linear.component_parameters.get(name, [])
+                    if self.linear is not None
+                    else []
+                )
+                if parameter not in interface.models[name].eft_linear_coefficient_names()
+            ]
+            has_standard_templates = bool(standard_model_parameters) or any(
+                family.name == "broadband"
+                for family in (self.components[name].families if name in self.components else [])
+            )
+            if has_standard_templates and has_multiplicative_broadbands(interface.models[name]):
                 print(
                     f"WARNING: {name} has multiplicative broadbands. They are not applied to "
                     "the analytically marginalized templates."
@@ -1267,6 +1279,16 @@ class LinearSolution:
         coefficients: ``log det F + sum(log sigma^2) - num_flat * log(2 pi)``.
     scaled_normal_matrix : 2D array
         Normal matrix ``F`` with unit diagonal, used to diagnose degenerate templates.
+    data_chi2 : float
+        Chi2 of the data alone at the best-fit coefficients (``chi2`` minus the prior term).
+    prior_chi2 : float
+        Gaussian prior term of the coefficients at their best-fit values.
+    log_det_normal_matrix : float
+        ``log det F``, with ``F = T.T P T + Lambda``; the term that the marginal (but not
+        the profile) objective adds to the chi2.
+    num_effective : float
+        ``tr[(F - Lambda) inv(F)]``: the number of coefficients set by the data rather than
+        by their prior (equal to the number of coefficients for flat priors).
     """
 
     coefficients: np.ndarray
@@ -1274,6 +1296,10 @@ class LinearSolution:
     chi2: float
     log_normalization: float
     scaled_normal_matrix: np.ndarray
+    data_chi2: float = 0.0
+    prior_chi2: float = 0.0
+    log_det_normal_matrix: float = 0.0
+    num_effective: float = 0.0
 
 
 class LinearParameters:
@@ -1290,11 +1316,25 @@ class LinearParameters:
     - ``amp_<m1>_<m2>``: metal x metal correlations with ``metal-auto-amplitudes``
       (fixed with ``fast_metals``, otherwise rebuilt at every evaluation);
     - ``bias_<m>`` or ``bias_eta_<m>``: bias of a metal in the main x metal
-      correlations (rebuilt at every evaluation).
+      correlations (rebuilt at every evaluation);
+    - EFT coefficients of the correlations with ``power-spectrum = eft1loop`` that enter
+      the one-loop spectrum linearly (``Model.eft_linear_coefficient_names``: forest
+      cubic biases ``bPi3Par_LYA``, ``bdeltaPi2Par_LYA``, ``bKPi2Par_LYA``,
+      ``bEtaPi2Par_LYA``, ``bGamma3_QSO``, counterterms ``cs_<T>``, ``cs2_<T>``,
+      ``cs4_<T>``, ``cx``, and the stochastic terms and ``cs6_<T>`` when enabled). One
+      parameter spans every correlation it enters (``cs_LYA`` in the auto and the
+      cross). The templates are rebuilt at every evaluation, as they depend on the
+      growth rate, the scale parameters, the linear and the sampled non-linear biases.
 
-    The terms enter the smooth (or full) component, so the templates carry no
-    ``bao_amp`` factor, and multiplicative broadbands are not applied to them. The
-    model of the likelihood is evaluated with all these parameters set to zero.
+    The terms of the standard model enter the smooth (or full) component, so their
+    templates carry no ``bao_amp`` factor, and multiplicative broadbands are not applied
+    to them. The EFT templates are part of the full spectrum: they go through the same
+    operations as the core (transform, scaling, redshift evolution, multiplicative
+    broadbands and distortion, in one batched stack), and with separate peak/smooth scale
+    parameters their wiggle part is multiplied by ``bao_amp`` and added to their smooth
+    part before the distortion, as for the core. Each EFT template is therefore the exact
+    response of the distorted model to its coefficient. The model of the likelihood is
+    evaluated with all these parameters set to zero.
 
     Attributes
     ----------
@@ -1383,7 +1423,46 @@ class LinearParameters:
                     # correlations depend on the parameters of the main tracers.
                     sources[name] = name.startswith("amp_") and metals.fast_metals
 
+        # EFT coefficients with an additive template, rebuilt at every evaluation
+        for name in model.eft_linear_coefficient_names():
+            sources[name] = False
+
         return {name: is_fixed for name, is_fixed in sources.items() if name in requested}
+
+    @staticmethod
+    def _check_eft_parameter(name, model):
+        """Problem of a marginalized EFT coefficient that does not enter linearly.
+
+        Parameters
+        ----------
+        name : str
+            Marginalized parameter.
+        model : vega.model.Model
+            Model of a correlation.
+
+        Returns
+        -------
+        str or None
+            Error message if ``name`` is an EFT coefficient of this correlation without an
+            additive template (it enters the loops non-linearly, or it is excluded), None
+            otherwise.
+        """
+        if name in model.eft_linear_coefficient_names():
+            return None
+
+        if name in getattr(model.Pk_core, "excluded_coefficients", ()):
+            return (
+                f"{name}: fixed to zero in '{model._corr_item.name}' (exact identity of the "
+                "forest cubic-bias templates). Set 'eft-lya-bgamma3 = True' to keep it."
+            )
+        if name in model.eft_coefficient_names():
+            return (
+                f"{name}: enters the EFT model of '{model._corr_item.name}' non-linearly "
+                "(through the loops), so it cannot be marginalized analytically. Only "
+                f"coefficients with an additive template can: "
+                f"{list(model.eft_linear_coefficient_names())}."
+            )
+        return None
 
     def _check_metal_parameters(self, name, model):
         """Problems of a marginalized metal parameter in one correlation.
@@ -1482,6 +1561,7 @@ class LinearParameters:
         # Correlations entered by each parameter
         components = {name: [] for name in self.names}
         fixed_flags = {name: [] for name in self.names}
+        nonlinear_eft_names = set()
         for corr_name, model in interface.models.items():
             sources = self._template_sources(model)
             self.component_parameters[corr_name] = [name for name in self.names if name in sources]
@@ -1499,8 +1579,14 @@ class LinearParameters:
                     if name.startswith(("amp_", "bias_")):
                         problems += self._check_metal_parameters(name, model)
 
+            for name in self.names:
+                eft_problem = self._check_eft_parameter(name, model)
+                if eft_problem is not None:
+                    problems.append(eft_problem)
+                    nonlinear_eft_names.add(name)
+
         for name in self.names:
-            if not components[name]:
+            if not components[name] and name not in nonlinear_eft_names:
                 problems.append(f"{name} has no linear template in any correlation.")
         if problems:
             raise ValueError(
@@ -1599,7 +1685,7 @@ class LinearParameters:
         """
         return self.names.index(name)
 
-    def _distort(self, corr_name, templates):
+    def _distort(self, corr_name, templates, distorted_templates=None):
         """Propagate templates on the model grid of one correlation to its output grid.
 
         Parameters
@@ -1608,26 +1694,40 @@ class LinearParameters:
             Correlation name.
         templates : dict
             Templates keyed by parameter name, each on the model grid.
+        distorted_templates : dict, optional
+            Templates already on the output grid keyed by parameter name (the EFT
+            templates, distorted together with the core), by default None.
 
         Returns
         -------
         2D array
             Templates on the full (unmasked) output grid, with shape
             ``(model_size, num_parameters)``; columns of parameters absent from
-            ``templates`` are zero.
+            ``templates`` and ``distorted_templates`` are zero.
         """
         model = self._interface.models[corr_name]
-        columns = [self._index(name) for name in templates]
-        undistorted = np.column_stack(list(templates.values()))
+        distorted_templates = distorted_templates or {}
 
         # Only the columns of the given templates go through the distortion matrix
-        if model._has_distortion_mat:
-            distorted = self._interface.data[corr_name].distortion_mat.dot(undistorted)
-        else:
-            distorted = undistorted
+        distorted = None
+        if templates:
+            undistorted = np.column_stack(list(templates.values()))
+            if model._has_distortion_mat:
+                distorted = self._interface.data[corr_name].distortion_mat.dot(undistorted)
+            else:
+                distorted = undistorted
 
-        full_templates = np.zeros((distorted.shape[0], len(self.names)))
-        full_templates[:, columns] = distorted
+        if distorted is not None:
+            output_size = distorted.shape[0]
+        else:
+            output_size = next(iter(distorted_templates.values())).size
+
+        full_templates = np.zeros((output_size, len(self.names)))
+        if distorted is not None:
+            full_templates[:, [self._index(name) for name in templates]] = distorted
+        for name, template in distorted_templates.items():
+            full_templates[:, self._index(name)] = template
+
         return full_templates
 
     def _masked_block_templates(self, block, full_templates):
@@ -1670,7 +1770,9 @@ class LinearParameters:
         dynamic_templates = {}
         for corr_name, model in self._interface.models.items():
             if model.linear_parameters:
-                dynamic_templates[corr_name] = self._distort(corr_name, model.linear_templates)
+                dynamic_templates[corr_name] = self._distort(
+                    corr_name, model.linear_templates, model.distorted_linear_templates
+                )
         return dynamic_templates
 
     def _block_data(self, block):
@@ -1814,7 +1916,11 @@ class LinearParameters:
 
         coefficients = scales * cho_solve(cholesky_factor, scales * projected_residual)
         scaled_inverse = cho_solve(cholesky_factor, np.eye(num_parameters))
-        coefficient_errors = scales * np.sqrt(np.clip(np.diag(scaled_inverse), 0.0, None))
+        inverse_diagonal = scales**2 * np.diag(scaled_inverse)
+        coefficient_errors = np.sqrt(np.clip(inverse_diagonal, 0.0, None))
+
+        # Coefficients set by the data: tr[(F - Lambda) inv(F)] = n - tr[Lambda inv(F)]
+        num_effective = num_parameters - np.sum(prior_precision * inverse_diagonal)
 
         log_det_normal_matrix = 2 * np.sum(np.log(np.diag(cholesky_factor[0])))
         log_det_normal_matrix -= 2 * np.sum(np.log(scales))
@@ -1842,6 +1948,10 @@ class LinearParameters:
             chi2=float(chi2),
             log_normalization=float(log_normalization),
             scaled_normal_matrix=scaled_normal_matrix,
+            data_chi2=float(data_chi2),
+            prior_chi2=float(prior_chi2),
+            log_det_normal_matrix=float(log_det_normal_matrix),
+            num_effective=float(num_effective),
         )
         return self.last_solution
 

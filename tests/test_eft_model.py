@@ -6,9 +6,9 @@ Lya x QSO, distortion matrices onto a model grid twice as fine, z_eff = 2.40 != 
 - the full chain (``VegaInterface.compute_model`` and ``chi2``) against an independent
   assembly from a freshly prepared backend, the stacked transform, hand-made AP
   rescaling, bias evolution and growth scaling, and the distortion matrix, for separate
-  peak/smooth dilations and for a single set of dilations;
-- the full component with a single set of dilations equals the wiggle + smooth components
-  with equal dilations and bao_amp = 1;
+  peak/smooth scale parameters and for full scaling;
+- the full component with full scaling equals the wiggle + smooth components with equal
+  scale parameters and bao_amp = 1;
 - ``set_linear_cosmology`` rebuilds the EFT model (reinstalling restores xi bit for bit;
   P_lin -> 2 P_lin equals sigma8_ratio = sqrt(2));
 - the fiducial growth rate at z_eff and the growth normalization at z_eff;
@@ -29,7 +29,7 @@ from astropy.io import fits
 from vega import VegaInterface
 from vega.broadband_poly import BroadbandPolynomials
 from vega.eft_power_spectrum import EFTPowerSpectrum
-from vega.model import Model, uses_single_eft_dilation
+from vega.model import Model, uses_full_eft_scaling
 from vega.pktoxi import PktoXi
 from vega.scale_parameters import ScaleParameters
 from vega.utils import find_file
@@ -38,6 +38,17 @@ from . import eft_cases
 from .eft_cases import Z_EFF
 
 pytest.importorskip("eftkernels")
+
+# Default linear EFT coefficients of each correlation (development plan step 3.0), in the
+# order of the template stack: 7 for the auto, 12 for the cross
+LYA_LINEAR_SET = (
+    "bPi3Par_LYA", "bdeltaPi2Par_LYA", "bKPi2Par_LYA", "bEtaPi2Par_LYA",
+    "cs_LYA", "cs2_LYA", "cs4_LYA",
+)  # fmt: skip
+EXPECTED_LINEAR_SETS = {
+    "lyaxlya": LYA_LINEAR_SET,
+    "lyaxqso": LYA_LINEAR_SET + ("bGamma3_QSO", "cs_QSO", "cs2_QSO", "cs4_QSO", "cx"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -59,14 +70,14 @@ def build_interface(config_dir, data_paths, tag, **options):
 
 @pytest.fixture(scope="module")
 def separate_interface(config_dir, data_paths):
-    """EFT run with separate peak/smooth dilations."""
-    return build_interface(config_dir, data_paths, "separate", dilations="separate")
+    """EFT run with separate peak/smooth scale parameters."""
+    return build_interface(config_dir, data_paths, "separate", scaling="separate")
 
 
 @pytest.fixture(scope="module")
-def single_interface(config_dir, data_paths):
-    """EFT run with a single set of dilations (full-shape, full-shape-alpha)."""
-    return build_interface(config_dir, data_paths, "single", dilations="single")
+def full_interface(config_dir, data_paths):
+    """EFT run with full scaling (full-shape, full-shape-alpha)."""
+    return build_interface(config_dir, data_paths, "full", scaling="full")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -74,13 +85,13 @@ def single_interface(config_dir, data_paths):
 # ----------------------------------------------------------------------------------------------
 
 
-def phi_alpha_dilations(params, phi_name, alpha_name):
+def phi_alpha_scale_parameters(params, phi_name, alpha_name):
     """(alpha_par, alpha_perp) of the phi_alpha parametrization."""
     phi, alpha = params[phi_name], params[alpha_name]
     return alpha / np.sqrt(phi), alpha * np.sqrt(phi)
 
 
-def independent_eft_model(vega, name, params, dilations):
+def independent_eft_model(vega, name, params, scaling):
     """Distorted EFT correlation function assembled independently of ``Model``.
 
     The linear inputs at z_eff are computed here from the template (growth-factor ratio of
@@ -97,8 +108,8 @@ def independent_eft_model(vega, name, params, dilations):
         Correlation name.
     params : dict
         Computation parameters (complete, e.g. ``vega._get_lcl_prms()``).
-    dilations : {'separate', 'single'}
-        Dilations of the run.
+    scaling : {'separate', 'full'}
+        Separate peak/smooth scale parameters or full scaling.
 
     Returns
     -------
@@ -140,20 +151,20 @@ def independent_eft_model(vega, name, params, dilations):
     if corr_item.tracer2["type"] == "discrete":
         r_par = r_par + params["drp_QSO"]
 
-    def component_xi(component, dilation):
-        """xi of one EFT component at the dilated coordinates."""
-        ap, at = dilation
+    def component_xi(component, scale_parameters):
+        """xi of one EFT component at the rescaled coordinates."""
+        ap, at = scale_parameters
         rescaled_r = np.hypot(ap * r_par, at * r_perp)
         rescaled_mu = ap * r_par / rescaled_r
         pk = backend.compute(params, component).copy()
         return transform.compute_stack(rescaled_r, rescaled_mu, pk)[0]
 
-    if dilations == "single":
-        xi = component_xi("full", phi_alpha_dilations(params, "phi_full", "alpha_full"))
+    if scaling == "full":
+        xi = component_xi("full", phi_alpha_scale_parameters(params, "phi_full", "alpha_full"))
     else:
-        xi_wiggle = component_xi("wiggle", phi_alpha_dilations(params, "phi", "alpha"))
+        xi_wiggle = component_xi("wiggle", phi_alpha_scale_parameters(params, "phi", "alpha"))
         xi_smooth = component_xi(
-            "smooth", phi_alpha_dilations(params, "phi_smooth", "alpha_smooth")
+            "smooth", phi_alpha_scale_parameters(params, "phi_smooth", "alpha_smooth")
         )
         xi = params["bao_amp"] * xi_wiggle + xi_smooth
 
@@ -178,19 +189,19 @@ def relative_difference(model, reference):
 # ----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("dilations", ["separate", "single"])
-def test_eft_model_matches_independent_assembly(dilations, separate_interface, single_interface):
+@pytest.mark.parametrize("scaling", ["separate", "full"])
+def test_eft_model_matches_independent_assembly(scaling, separate_interface, full_interface):
     """compute_model and chi2 equal the independent assembly (backend, transform, dmat)."""
-    vega = separate_interface if dilations == "separate" else single_interface
+    vega = separate_interface if scaling == "separate" else full_interface
     params = vega._get_lcl_prms()
-    if dilations == "separate":
+    if scaling == "separate":
         params["bao_amp"] = 0.93
 
     model_cf = vega.compute_model(params, run_init=False)
 
     chi2_expected = 0.0
     for name in ("lyaxlya", "lyaxqso"):
-        expected = independent_eft_model(vega, name, dict(params), dilations)
+        expected = independent_eft_model(vega, name, dict(params), scaling)
         assert model_cf[name].shape == (vega.data[name].full_data_size,)
         assert relative_difference(model_cf[name], expected) < 1e-12
 
@@ -203,8 +214,8 @@ def test_eft_model_matches_independent_assembly(dilations, separate_interface, s
     assert vega.chi2(params) == pytest.approx(chi2_expected, rel=1e-10)
 
 
-def test_dilation_logic():
-    """Single dilation only when get_ap_at gives the same (ap, at) for peak and smooth."""
+def test_full_scaling_logic():
+    """Full scaling only when get_ap_at gives the same (ap, at) for peak and smooth."""
     cases = {
         ("phi_alpha", True, True, False): True,
         ("ap_at", True, True, False): True,
@@ -220,7 +231,7 @@ def test_dilation_logic():
         "aiso": 1.02, "epsilon": 0.01, "aiso_full": 0.99, "epsilon_full": -0.02,
         "alpha_smooth_x": 1.0,
     }  # fmt: skip
-    for (function, full_shape, full_shape_alpha, smooth_scaling), single in cases.items():
+    for (function, full_shape, full_shape_alpha, smooth_scaling), full in cases.items():
         config = configparser.ConfigParser()
         config["cosmo-fit type"] = {
             "cosmo fit func": function,
@@ -229,31 +240,31 @@ def test_dilation_logic():
             "smooth-scaling": str(smooth_scaling),
         }
         scale_params = ScaleParameters(config["cosmo-fit type"])
-        assert uses_single_eft_dilation(scale_params) is single
+        assert uses_full_eft_scaling(scale_params) is full
 
         peak = scale_params.get_ap_at(params | {"peak": True})
         smooth = scale_params.get_ap_at(params | {"peak": False})
-        assert (peak == smooth) is single
+        assert (peak == smooth) is full
 
 
-def test_full_equals_wiggle_plus_smooth(single_interface, separate_interface):
-    """The single-dilation 'full' model equals wiggle + smooth at equal dilations, bao_amp 1."""
-    params = single_interface._get_lcl_prms()
+def test_full_equals_wiggle_plus_smooth(full_interface, separate_interface):
+    """The full-scaling model equals wiggle + smooth at equal scale parameters, bao_amp 1."""
+    params = full_interface._get_lcl_prms()
     params |= {"phi": params["phi_full"], "alpha": params["alpha_full"]}
     params |= {"phi_smooth": params["phi_full"], "alpha_smooth": params["alpha_full"]}
     params["bao_amp"] = 1.0
 
-    model_full = single_interface.compute_model(dict(params), run_init=False)
+    model_full = full_interface.compute_model(dict(params), run_init=False)
     model_split = separate_interface.compute_model(dict(params), run_init=False)
     for name in ("lyaxlya", "lyaxqso"):
         assert relative_difference(model_split[name], model_full[name]) < 1e-12
 
 
-def test_bao_amp_requires_separate_dilations(single_interface):
+def test_bao_amp_requires_separate_scale_parameters(full_interface):
     """bao_amp != 1 cannot be applied to the full EFT component."""
-    params = single_interface._get_lcl_prms() | {"bao_amp": 1.1}
+    params = full_interface._get_lcl_prms() | {"bao_amp": 1.1}
     with pytest.raises(ValueError, match="bao_amp"):
-        single_interface.compute_model(params, run_init=False)
+        full_interface.compute_model(params, run_init=False)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -290,7 +301,7 @@ def test_default_no_wiggle_column_is_pknw(separate_interface):
 
 def test_set_linear_cosmology_rebuilds_eft_model(config_dir, data_paths):
     """A changed P_lin changes xi consistently; reinstalling restores it bit for bit."""
-    vega = build_interface(config_dir, data_paths, "cosmology", dilations="separate")
+    vega = build_interface(config_dir, data_paths, "cosmology", scaling="separate")
     params = vega._get_lcl_prms()
     reference = vega.compute_model(dict(params), run_init=False)
     original = vega.linear_cosmology
@@ -379,20 +390,20 @@ def test_eft_parameters_are_samplable(config_dir, data_paths):
 # ----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("dilations", ["separate", "single"])
-def test_template_stack_reconstruction_and_distortion(
-    dilations, separate_interface, single_interface
-):
+@pytest.mark.parametrize("scaling", ["separate", "full"])
+def test_template_stack_reconstruction_and_distortion(scaling, separate_interface, full_interface):
     """Core + sum_i c_i T_i is the complete stack; one product distorts every member."""
-    vega = separate_interface if dilations == "separate" else single_interface
+    vega = separate_interface if scaling == "separate" else full_interface
     params = vega._get_lcl_prms()
-    params["bao_amp"] = 0.93 if dilations == "separate" else 1.0
+    params["bao_amp"] = 0.93 if scaling == "separate" else 1.0
 
     for name, model in vega.models.items():
         complete, complete_names = model.compute_eft_xi_stack(dict(params), templates=False)
         stack, names = model.compute_eft_xi_stack(dict(params), templates=True)
         assert complete_names == ("core",)
-        assert names[0] == "core" and len(names) == stack.shape[0] > 10
+        assert names[0] == "core" and len(names) == stack.shape[0]
+        # Default linear set (stochastic terms off, bGamma3_LYA fixed to zero)
+        assert names[1:] == EXPECTED_LINEAR_SETS[name]
 
         # The wiggle templates (no stochastic terms) are added to the smooth ones by name
         coefficients = np.array([1.0] + [params.get(key, 0.0) for key in names[1:]])
@@ -455,9 +466,9 @@ def test_broadbands_on_eft_path(config_dir, data_paths, separate_interface):
 # ----------------------------------------------------------------------------------------------
 
 
-def test_unsupported_configurations(config_dir, data_paths, single_interface):
+def test_unsupported_configurations(config_dir, data_paths, full_interface):
     """model_pk, a direct P(k) and the instrumental systematics are refused."""
-    model = single_interface.models["lyaxlya"]
+    model = full_interface.models["lyaxlya"]
     with pytest.raises(NotImplementedError, match="direct_pk"):
         model.compute_direct({}, None)
     with pytest.raises(NotImplementedError, match="compute_from_input_pk_model"):
@@ -482,18 +493,18 @@ def test_unsupported_configurations(config_dir, data_paths, single_interface):
         )
 
 
-def test_fftlog_settings_option(config_dir, data_paths, single_interface):
+def test_fftlog_settings_option(config_dir, data_paths, full_interface):
     """eft-fftlog selects the eftkernels FFTLog settings; legacy stays close to default."""
     from eftkernels import DEFAULT_FFTLOG, LEGACY_FFTLOG
 
-    for model in single_interface.models.values():
+    for model in full_interface.models.values():
         assert model.Pk_core.eft_model.fftlog == DEFAULT_FFTLOG
 
     legacy = build_interface(
         config_dir,
         data_paths,
         "legacy_fftlog",
-        dilations="single",
+        scaling="full",
         model_options={"eft-fftlog": "legacy"},
     )
     for model in legacy.models.values():
@@ -501,8 +512,8 @@ def test_fftlog_settings_option(config_dir, data_paths, single_interface):
 
     # The two settings differ in the loop contact constants and at k >~ 1 h/Mpc, which the
     # regulator suppresses: small, non-zero changes of the correlation function
-    params = single_interface._get_lcl_prms()
-    model_default = single_interface.compute_model(dict(params), run_init=False)
+    params = full_interface._get_lcl_prms()
+    model_default = full_interface.compute_model(dict(params), run_init=False)
     model_legacy = legacy.compute_model(dict(params), run_init=False)
     for name in ("lyaxlya", "lyaxqso"):
         difference = relative_difference(model_legacy[name], model_default[name])
@@ -553,7 +564,7 @@ def kaiser_interfaces(config_dir, data_paths, eft_options=None, standard_options
 
     The standard model has no small-scale non-linearities, no peak damping (sigmaNL = 0)
     and no smoothing, and both use the same template, no-wiggle column, G(k), regulator
-    and separate peak/smooth dilations.
+    and separate peak/smooth scale parameters.
     """
     parameters = eft_cases.eft_parameters() | {"sigmaNL_par": 0.0, "sigmaNL_per": 0.0}
     eft = build_interface(
@@ -578,6 +589,29 @@ def kaiser_interfaces(config_dir, data_paths, eft_options=None, standard_options
         parameters=parameters,
     )
     return eft, standard
+
+
+def test_objective_and_restart_defaults(config_dir, data_paths):
+    """Marginal objective and minimizer restarts are the defaults only with EFT correlations.
+
+    Runs without EFT correlations keep the behaviour of earlier versions: the fits
+    minimize the chi2 (no log det F), the samplers' likelihood includes log det F, and
+    MIGRAD runs once. An explicit marginalization-log-det applies to both.
+    """
+    eft, standard = kaiser_interfaces(config_dir, data_paths)
+    assert eft.marginalization_log_det and eft._likelihood_log_det
+    assert eft.minimizer_options == {"max_restarts": 2}
+    assert not standard.marginalization_log_det and standard._likelihood_log_det
+    assert standard.minimizer_options == {"max_restarts": 0}
+
+    profile = build_interface(
+        config_dir,
+        data_paths,
+        "profile_objective",
+        correlations=("lyaxlya",),
+        main_sections={"control": {"marginalization-log-det": "False"}},
+    )
+    assert not profile.marginalization_log_det and not profile._likelihood_log_det
 
 
 def test_kaiser_limit_matches_standard_model(config_dir, data_paths):

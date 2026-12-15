@@ -78,7 +78,10 @@ def make_model_config(**options):
         "bin_size_rp": str(BIN_SIZE),
         "bin_size_rt": str(BIN_SIZE),
     }
-    section.update({key.replace("_", "-"): str(value) for key, value in options.items()})
+    # None removes an option (its default applies)
+    section.update(
+        {key.replace("_", "-"): str(value) for key, value in options.items() if value is not None}
+    )
     config["model"] = section
     return config["model"]
 
@@ -96,8 +99,23 @@ def fiducial():
     }
 
 
+# The backend tests compare with eftkernels' own defaults, which include every template:
+# stochastic terms on and bGamma3 of the forest kept (Vega's defaults switch both off; see
+# test_default_linear_set)
+ALL_TEMPLATES = {"eft_stochastic_terms": True, "eft_lya_bgamma3": True}
+
+
 def prepare_backend(fiducial, tracer1, tracer2, **options):
     """Construct an EFT backend and install the template cosmology.
+
+    Parameters
+    ----------
+    fiducial : dict
+        Template cosmology (``fiducial`` fixture).
+    tracer1, tracer2 : dict
+        Tracer configs.
+    **options
+        ``[model]`` options; ``ALL_TEMPLATES`` unless overridden.
 
     Returns
     -------
@@ -105,7 +123,11 @@ def prepare_backend(fiducial, tracer1, tracer2, **options):
         Backend ready for evaluation, on the template k grid.
     """
     backend = EFTPowerSpectrum(
-        make_model_config(**options), tracer1, tracer2, fiducial["k"], dataset_name="test"
+        make_model_config(**(ALL_TEMPLATES | options)),
+        tracer1,
+        tracer2,
+        fiducial["k"],
+        dataset_name="test",
     )
     backend.prepare_linear_cosmology(
         fiducial["k"],
@@ -208,6 +230,57 @@ def test_backend_matches_direct_eftkernels(fiducial, backends, corr_name, compon
         reconstructed = stack[0] + np.tensordot(coefficients, stack[1:], axes=1)
         scale = np.abs(expected).max()
         np.testing.assert_allclose(reconstructed, expected, rtol=0, atol=1e-11 * scale)
+
+
+def test_default_linear_set(fiducial):
+    """Vega defaults: stochastic terms off, bGamma3 of the forest fixed to zero, no template.
+
+    The complete spectrum equals eftkernels without stochastic terms at bGamma3_LYA = 0, the
+    stack is eftkernels' minus the bGamma3_LYA template, and a non-zero bGamma3_LYA is refused.
+    """
+    defaults = {"eft_stochastic_terms": None, "eft_lya_bgamma3": None}
+    backend = prepare_backend(fiducial, LYA, QSO, **defaults)
+    expected_names = (
+        "bPi3Par_LYA", "bdeltaPi2Par_LYA", "bKPi2Par_LYA", "bEtaPi2Par_LYA",
+        "cs_LYA", "cs2_LYA", "cs4_LYA", "bGamma3_QSO", "cs_QSO", "cs2_QSO", "cs4_QSO", "cx",
+    )  # fmt: skip
+    assert not backend.eft_model.add_stochastic_terms
+    assert backend.excluded_coefficients == ("bGamma3_LYA",)
+    assert backend.linear_coefficient_names() == expected_names
+    assert backend.template_names["wiggle"] == expected_names
+
+    with pytest.raises(ValueError, match="eft-lya-bgamma3"):
+        backend.compute(EFT_PARAMETERS, "full")
+
+    parameters = {key: value for key, value in EFT_PARAMETERS.items() if key != "bGamma3_LYA"}
+    direct_parameters = parameters | {
+        "bias_eta_LYA": parameters["beta_LYA"] * parameters["bias_LYA"] / GROWTH_RATE
+    }
+    model = eftkernels.EFTModel(LYA, QSO, mu=backend.mu_nodes, nmax=512, add_stochastic_terms=False)
+    model.update_fiducial(
+        fiducial["k"],
+        fiducial["pk_linear"],
+        fiducial["pk_no_wiggle"],
+        fiducial["growth_rate"],
+        fiducial["rd_mpc_h"],
+    )
+    model.set_output_grid(backend.k_grid, mu=backend.mu_nodes)
+    evaluation = {"growth_rate": GROWTH_RATE, "amplitude": SIGMA8_RATIO**2}
+    window = reference_window(backend)
+
+    expected = model.compute(direct_parameters, "full", **evaluation) * window
+    np.testing.assert_allclose(backend.compute(parameters, "full")[0], expected, rtol=1e-13, atol=0)
+
+    marginalized = model.compute(direct_parameters, "full", True, **evaluation)
+    kept = [i for i, name in enumerate(marginalized.template_names) if name != "bGamma3_LYA"]
+    stack = backend.compute(parameters, "full", templates=True)
+    np.testing.assert_allclose(stack[0], marginalized.core * window, rtol=1e-13, atol=0)
+    np.testing.assert_allclose(stack[1:], marginalized.templates[kept] * window, rtol=1e-13, atol=0)
+
+    # Included on request
+    backend = prepare_backend(fiducial, LYA, LYA, eft_stochastic_terms=None)
+    assert "bGamma3_LYA" in backend.linear_coefficient_names()
+    assert backend.excluded_coefficients == ()
 
 
 def test_output_zero_outside_fftlog_range(backends):
