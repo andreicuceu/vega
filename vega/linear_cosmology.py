@@ -95,12 +95,12 @@ class LinearCosmology:
         selected with ``no-wiggle-column`` in ``[fiducial]``, by default ``PKSB``).
     z_fid : float
         Redshift of the template (FITS keyword ``ZREF``).
-    Omega_m : float or None
-        Matter density parameter at z = 0 (``OM``). None only for hand-made fiducials
-        without a background, which then use Einstein-de Sitter growth.
-    Omega_de : float or None
-        Dark-energy density parameter at z = 0 (``OL``). None selects Einstein-de Sitter
-        growth, D proportional to 1 / (1 + z).
+    Omega_m : float or None, optional
+        Matter density parameter at z = 0 (``OM``). None (default) only for hand-made
+        fiducials without a background, which then use Einstein-de Sitter growth.
+    Omega_de : float or None, optional
+        Dark-energy density parameter at z = 0 (``OL``). None (default) selects
+        Einstein-de Sitter growth, D proportional to 1 / (1 + z).
     DM : float or None
         Comoving transverse distance to ``z_fid``, in Mpc/h (``DM``). Needed only for the
         data-template AP correction.
@@ -126,8 +126,8 @@ class LinearCosmology:
     pk_linear: np.ndarray
     pk_no_wiggle: np.ndarray
     z_fid: float
-    Omega_m: float | None
-    Omega_de: float | None
+    Omega_m: float | None = None
+    Omega_de: float | None = None
     DM: float | None = None
     DH: float | None = None
     growth_rate: float | None = None
