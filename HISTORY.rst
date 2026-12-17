@@ -75,6 +75,12 @@ History
   log det F, the effective number of linear coefficients and the best-fit linear
   coefficients with errors (``BESTFIT`` header cards and ``MARGCOEFF`` table). The EFT
   code uses the scale-parameter terminology (``uses_full_eft_scaling``).
+* New ``[model]`` option ``eft-cx-fiducial-growth`` (default True): the mixed counterterm
+  parameter ``cx`` of the EFT cross-correlations is c'_x = c_x (f/f_fid)^4, whose template
+  carries f_fid^4 instead of the sampled f^4. The model space is unchanged; the prior is
+  placed on the amplitude constrained by the data, which removes the projection of the
+  marginal posterior of f caused by marginalizing c_x (about -0.5 sigma on DR2 joint-A).
+  False gives the c_x of Chudaykin & Ivanov (2025).
 
 1.8.1 (2026-11-25)
 ------------------

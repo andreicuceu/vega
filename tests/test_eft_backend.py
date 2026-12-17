@@ -102,7 +102,13 @@ def fiducial():
 # The backend tests compare with eftkernels' own defaults, which include every template:
 # stochastic terms on and bGamma3 of the forest kept (Vega's defaults switch both off; see
 # test_default_linear_set)
-ALL_TEMPLATES = {"eft_stochastic_terms": True, "eft_lya_bgamma3": True}
+# All templates of eftkernels, and cx in the eftkernels convention (c_x, not
+# c'_x = c_x (f / f_fid)^4), so that the backend can be compared with eftkernels directly
+ALL_TEMPLATES = {
+    "eft_stochastic_terms": True,
+    "eft_lya_bgamma3": True,
+    "eft_cx_fiducial_growth": False,
+}
 
 
 def prepare_backend(fiducial, tracer1, tracer2, **options):
@@ -281,6 +287,56 @@ def test_default_linear_set(fiducial):
     backend = prepare_backend(fiducial, LYA, LYA, eft_stochastic_terms=None)
     assert "bGamma3_LYA" in backend.linear_coefficient_names()
     assert backend.excluded_coefficients == ()
+
+
+def test_cx_fiducial_growth_parametrization(fiducial):
+    """With eft-cx-fiducial-growth (default) the parameter cx is c'_x = c_x (f / f_fid)^4.
+
+    The complete spectrum with cx = c'_x equals the eftkernels-convention spectrum with
+    cx = c'_x (f_fid / f)^4, the cx template is rescaled by (f_fid / f)^4 so that
+    core + sum c_i T_i still reconstructs the spectrum, and the two parametrizations
+    coincide at f = f_fid.
+    """
+    reparametrized = prepare_backend(fiducial, LYA, QSO, eft_cx_fiducial_growth=None)
+    native = prepare_backend(fiducial, LYA, QSO)
+    assert reparametrized.cx_fiducial_growth and not native.cx_fiducial_growth
+
+    fiducial_growth_rate = reparametrized.fiducial_growth_rate
+    growth_factor = (fiducial_growth_rate / GROWTH_RATE) ** 4
+    assert reparametrized.cx_growth_factor(GROWTH_RATE) == pytest.approx(growth_factor, rel=1e-15)
+    assert native.cx_growth_factor(GROWTH_RATE) == 1.0
+
+    # Complete spectra
+    eft_params, _, _ = reparametrized.map_parameters(EFT_PARAMETERS)
+    assert eft_params["cx"] == pytest.approx(EFT_PARAMETERS["cx"] * growth_factor, rel=1e-15)
+    expected = native.compute(EFT_PARAMETERS | {"cx": EFT_PARAMETERS["cx"] * growth_factor})[0].copy()
+    complete = reparametrized.compute(EFT_PARAMETERS)[0].copy()
+    scale = np.abs(expected).max()
+    np.testing.assert_allclose(complete, expected, rtol=0, atol=1e-14 * scale)
+
+    # Templates: only cx changes, by (f_fid / f)^4; the reconstruction holds with c'_x
+    names = reparametrized.template_names["full"]
+    cx_index = 1 + names.index("cx")
+    native_stack = native.compute(EFT_PARAMETERS, "full", templates=True).copy()
+    stack = reparametrized.compute(EFT_PARAMETERS, "full", templates=True).copy()
+    # The window multiplies before the rescaling here and after it in the reference, so
+    # subnormal values (~1e-312) differ in their last bits: absolute floor far below them
+    cx_scale = np.abs(native_stack[cx_index]).max()
+    np.testing.assert_allclose(
+        stack[cx_index], growth_factor * native_stack[cx_index], rtol=1e-14, atol=1e-280 * cx_scale
+    )
+    other_members = [i for i in range(stack.shape[0]) if i != cx_index]
+    np.testing.assert_array_equal(stack[other_members], native_stack[other_members])
+    coefficients = np.array([EFT_PARAMETERS.get(name, 0.0) for name in names])
+    reconstructed = stack[0] + np.tensordot(coefficients, stack[1:], axes=1)
+    np.testing.assert_allclose(reconstructed, complete, rtol=0, atol=1e-11 * scale)
+
+    # At the fiducial growth rate both parametrizations give the same spectrum
+    at_fiducial = EFT_PARAMETERS | {"growth_rate": fiducial_growth_rate}
+    np.testing.assert_allclose(
+        reparametrized.compute(at_fiducial)[0].copy(), native.compute(at_fiducial)[0].copy(),
+        rtol=1e-14, atol=0,
+    )
 
 
 def test_output_zero_outside_fftlog_range(backends):
