@@ -23,6 +23,8 @@ Option                         Default    Meaning
 ``eft-stochastic-terms``       False      Include Pshot, a0, a2, a4
 ``eft-lya-bgamma3``            False      Include bGamma3 of the continuous (forest)
                                          tracers; fixed to zero otherwise
+``eft-cx-fiducial-growth``     True       The parameter ``cx`` is c'_x = c_x (f/f_fid)^4,
+                                         whose template carries f_fid^4 instead of f^4
 ``eft-kaiser-only``            False      Linear Kaiser spectrum only (tests)
 ``eft-tree-only``              False      IR-resummed tree spectrum only (tests)
 ``eft-no-ir-resummation``      False      Switch off the IR resummation (tests)
@@ -54,6 +56,20 @@ and a value given for it is refused unless zero (``eft-lya-bgamma3 = True`` keep
 ``bGamma3`` of the discrete tracers (QSO) is always kept. The coefficients with an
 additive template (:meth:`EFTPowerSpectrum.linear_coefficient_names`) can be marginalized
 analytically in the ``[analytic marginalization]`` section of the main config.
+
+The mixed counterterm of a continuous x discrete cross-correlation is
+P_cx = -c_x f^4 mu^4 k^4 K1^a K1^b P_IR. With ``eft-cx-fiducial-growth = True`` (default)
+the Vega parameter ``cx`` is c'_x = c_x (f / f_fid)^4, with f_fid the fiducial growth rate
+at z_eff, so that its template -f_fid^4 mu^4 k^4 K1^a K1^b P_IR does not scale as f^4. The
+model space is the same; what changes is the variable that carries the prior. The data
+constrain the amplitude c_x f^4 of this term, so a Gaussian prior of fixed width on c_x is
+a prior of width proportional to f^4 on that amplitude: marginalizing c_x then adds
+log det F ~ 8 ln f to -2 ln L, an effective prior proportional to f^-4 that shifts the
+marginal posterior of f by about -4 sigma_f^2 / f (-0.48 sigma in the noiseless DR2
+joint-A test of the development plan, step 3.0). With c'_x the prior is on the
+constrained amplitude and the shift disappears. At f = f_fid both parametrizations
+coincide; c_x = c'_x (f_fid / f)^4. ``eft-cx-fiducial-growth = False`` gives the
+parametrization of Chudaykin & Ivanov (2025, Eq. 21).
 
 The regulator has no default and must be set explicitly. It is parametrized by the
 wavenumber k_1/2 at which it equals 1/2, so that one parameter sets the cut for any power
@@ -376,6 +392,10 @@ class EFTPowerSpectrum:
                 if tracer["type"] == "continuous"
             )
             self.excluded_coefficients = tuple(f"bGamma3_{name}" for name in continuous_names)
+
+        # cx is c'_x = c_x (f / f_fid)^4 by default (module docstring): its value and its
+        # template are rescaled by (f_fid / f)^4 at every evaluation
+        self.cx_fiducial_growth = config.getboolean("eft-cx-fiducial-growth", True)
 
         self.eft_model = EFTModel(
             self.tracer1,
@@ -784,7 +804,29 @@ class EFTPowerSpectrum:
             eft_params[f"bias_{tracer['name']}"] = bias
             eft_params[f"bias_eta_{tracer['name']}"] = bias_eta
 
+        # The Vega parameter is c'_x = c_x (f / f_fid)^4; eftkernels takes c_x
+        if "cx" in eft_params:
+            eft_params["cx"] = eft_params["cx"] * self.cx_growth_factor(growth_rate)
+
         return eft_params, growth_rate, amplitude
+
+    def cx_growth_factor(self, growth_rate):
+        """Factor converting the Vega parameter ``cx`` to the eftkernels coefficient c_x.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Sampled growth rate f.
+
+        Returns
+        -------
+        float
+            (f_fid / f)^4 with ``eft-cx-fiducial-growth = True`` (the parameter is
+            c'_x = c_x (f / f_fid)^4, f_fid the fiducial f at z_eff), 1 otherwise.
+        """
+        if not self.cx_fiducial_growth:
+            return 1.0
+        return (self.fiducial_growth_rate / growth_rate) ** 4
 
     def _stack_buffer(self, component, templates):
         """Return the preallocated stack buffer of one component.
@@ -850,6 +892,11 @@ class EFTPowerSpectrum:
         )
         if templates:
             stack[1:] = spectrum.templates
+
+            # The cx template is the response to c'_x when cx = c'_x (module docstring)
+            names = self.template_names[component]
+            if self.cx_fiducial_growth and "cx" in names:
+                stack[1 + names.index("cx")] *= self.cx_growth_factor(growth_rate)
 
         # G(k), regulator and the FFTLog-range cut act identically on every member
         np.multiply(stack, window, out=stack)
